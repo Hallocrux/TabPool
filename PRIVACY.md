@@ -1,0 +1,11 @@
+# TabPool privacy policy
+
+TabPool uses Chrome’s tabs permission to compare tab URLs with your list, open replacements, activate shortcuts and request protection against automatic discarding. The tabGroups permission manages the cached group. Alarms trigger a periodic repair check.
+
+The extension stores your URL list in local extension storage. Session storage tracks managed tab IDs, previous discard settings and recent creation times by URL. No analytics, advertising, remote code or developer-operated server is used. TabPool does not read page contents or send browsing data to its developer.
+
+Preloading makes normal browser requests to the websites you choose, including normal browser cookies and redirects. Those sites apply their own privacy policies. Chrome may also record visits in its history. Avoid private tokens in URLs.
+
+Clear the list and save to stop preloading. Removing the extension clears its storage. Browser history and site data are managed separately by Chrome.
+
+For questions, open a GitHub issue without including private URLs.
