@@ -1,4 +1,8 @@
 const defaults=['https://chatgpt.com/','https://gemini.google.com/app'];
+const positions=['none','left','right'];
+function normalizePosition(p){
+ return positions.includes(p)?p:'none';
+}
 function canonical(s){
  const u=new URL(s);
  if(!['https:','http:'].includes(u.protocol)||u.username||u.password)throw Error('只支持不含账号密码的 HTTP(S) 地址');

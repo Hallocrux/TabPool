@@ -1,6 +1,6 @@
 process.chdir(__dirname+'/extension');
 const assert=require('node:assert/strict'),fs=require('fs');
-let list=["https://chatgpt.com/","https://gemini.google.com/app"],store={},tabs=[],groups=[],wins=[{id:1,type:'normal',incognito:false,focused:true}],events={},nextId=0,nextGid=0,emptiedWindow=false,failGroupUpdate=false;
+let list=["https://chatgpt.com/","https://gemini.google.com/app"],position='none',store={},tabs=[],groups=[],wins=[{id:1,type:'normal',incognito:false,focused:true}],events={},nextId=0,nextGid=0,emptiedWindow=false,failGroupUpdate=false,moveCalls=0;
 const api=o=>new Proxy(o,{get:(o,k)=>o[k]||{addListener:f=>events[k]=f}});
 const get=id=>tabs.find(t=>t.id===id);
 const winTabs=wId=>tabs.filter(t=>t.windowId===wId).sort((a,b)=>a.index-b.index);
@@ -30,7 +30,31 @@ global.chrome={
    if(gid===undefined){
     gid=++nextGid;
     groups.push({id:gid,windowId:createProperties?.windowId??first.windowId,title:'',color:'grey',collapsed:false});
-   }else if(!groups.some(g=>g.id===gid))throw Error('No group '+gid);
+   }else{
+    const existing=groups.find(g=>g.id===gid);
+    if(!existing)throw Error('No group '+gid);
+    const idSet=new Set(ids);
+    const wId=existing.windowId;
+    const wAll=winTabs(wId);
+    const curGroup=wAll.filter(t=>t.groupId===gid&&!idSet.has(t.id));
+    if(curGroup.length){
+     const moving=ids.map(get).filter(Boolean);
+     for(const t of moving){
+      if(t.windowId!==wId){
+       const oldW=t.windowId;
+       t.windowId=wId;
+       reIndex(oldW);
+      }
+      t.groupId=gid;
+     }
+     const rest=winTabs(wId).filter(t=>!idSet.has(t.id));
+     const anchorIdx=rest.findLastIndex(t=>t.groupId===gid);
+     rest.splice(anchorIdx+1,0,...moving);
+     rest.forEach((x,i)=>x.index=i);
+     pruneGroups();
+     return gid;
+    }
+   }
    for(const id of ids){const t=get(id);if(t)t.groupId=gid;}
    pruneGroups();
    return gid;
@@ -82,14 +106,45 @@ global.chrome={
  }),
  tabGroups:api({
   get:async gid=>{const g=groups.find(x=>x.id===gid);if(!g)throw Error('No group '+gid);return g;},
-  query:async(q={})=>groups.filter(g=>(q.title===undefined||g.title===q.title)&&(q.windowId===undefined||g.windowId===q.windowId)),
-  update:async(gid,patch)=>{if(failGroupUpdate){failGroupUpdate=false;throw Error('Transient update failure');}const g=groups.find(x=>x.id===gid);if(!g)throw Error('No group '+gid);return Object.assign(g,patch);}
+  query:async(q={})=>groups.filter(g=>(q.title===undefined||g.title===q.title)&&(q.color===undefined||g.color===q.color)&&(q.windowId===undefined||g.windowId===q.windowId)),
+  update:async(gid,patch)=>{if(failGroupUpdate){failGroupUpdate=false;throw Error('Transient update failure');}const g=groups.find(x=>x.id===gid);if(!g)throw Error('No group '+gid);return Object.assign(g,patch);},
+  move:async(gid,{windowId,index})=>{
+   moveCalls++;
+   const g=groups.find(x=>x.id===gid);
+   if(!g)throw Error('No group '+gid);
+   const oldWin=g.windowId,targetWin=windowId??oldWin;
+   const gTabs=winTabs(oldWin).filter(t=>t.groupId===gid);
+   const others=winTabs(targetWin).filter(t=>t.groupId!==gid);
+   const pinnedCount=others.filter(t=>t.pinned).length;
+   if(index>=0 && index<pinnedCount)throw Error('Cannot move group before pinned tabs');
+   if(oldWin!==targetWin){
+    winTabs(oldWin).filter(t=>t.groupId!==gid).forEach((x,i)=>x.index=i);
+    g.windowId=targetWin;
+    for(const t of gTabs)t.windowId=targetWin;
+   }
+   const to=index<0||index>others.length?others.length:index;
+   others.splice(to,0,...gTabs);
+   others.forEach((x,i)=>x.index=i);
+   return g;
+  }
  }),
  windows:api({
   getAll:async(q={})=>wins.filter(w=>!q.windowTypes||q.windowTypes.includes(w.type)),
   update:async(id,patch)=>{const w=wins.find(x=>x.id===id);if(!w)throw Error('No window '+id);if(patch.focused)for(const x of wins)x.focused=x.id===id;return Object.assign(w,patch);}
  }),
- storage:api({local:{get:async d=>list?{list}:d},session:{get:async()=>structuredClone(store),set:async p=>Object.assign(store,structuredClone(p))}}),
+ storage:api({
+  local:{
+   get:async(d={})=>{
+    const vals={list,position};
+    if(typeof d==='string')return vals[d]!==undefined?{[d]:vals[d]}:{};
+    if(Array.isArray(d))return Object.fromEntries(d.filter(k=>vals[k]!==undefined).map(k=>[k,vals[k]]));
+    const out={};
+    for(const [k,def] of Object.entries(d))out[k]=vals[k]!==undefined?vals[k]:def;
+    return out;
+   }
+  },
+  session:{get:async()=>structuredClone(store),set:async p=>Object.assign(store,structuredClone(p))}
+ }),
  runtime:api({}),alarms:api({}),commands:api({}),action:api({}),webNavigation:api({})
 };
 const wait=()=>new Promise(r=>setTimeout(r,180));
@@ -104,7 +159,12 @@ eval(fs.readFileSync('common.js','utf8')+fs.readFileSync('worker.js','utf8').spl
  await maintain();assert.equal(tabs.length,6);
  list=[];await maintain();assert(tabs.every(t=>t.autoDiscardable));
 
- // 1. matchNav cases
+ // 1. matchNav & normalizePosition cases
+ assert.equal(normalizePosition('none'),'none');
+ assert.equal(normalizePosition('left'),'left');
+ assert.equal(normalizePosition('right'),'right');
+ assert.equal(normalizePosition(undefined),'none');
+ assert.equal(normalizePosition('middle'),'none');
  assert.equal(matchNav('https://chatgpt.com/',defaults),defaults[0]);
  assert.equal(matchNav('http://chatgpt.com/',defaults),defaults[0]);
  assert.equal(matchNav('https://example.org/foo',['https://example.org/foo/']),'https://example.org/foo/');
@@ -120,10 +180,11 @@ eval(fs.readFileSync('common.js','utf8')+fs.readFileSync('worker.js','utf8').spl
  assert.equal(matchNav('chrome://newtab/',defaults),undefined);
  assert.equal(matchNav('not-a-url',defaults),undefined);
 
- const reset=async(urls)=>{
-  tabs=[];groups=[];store={};nextId=0;nextGid=0;emptiedWindow=false;
+ const reset=async(urls,pos='none')=>{
+  tabs=[];groups=[];store={};nextId=0;nextGid=0;emptiedWindow=false;failGroupUpdate=false;moveCalls=0;
   wins=[{id:1,type:'normal',incognito:false,focused:true}];
   list=urls;
+  position=pos;
   await maintain();
  };
 
@@ -142,7 +203,7 @@ eval(fs.readFileSync('common.js','utf8')+fs.readFileSync('worker.js','utf8').spl
  assert.equal(cachedGpt1.active,true);
  assert.equal(cachedGpt1.autoDiscardable,true);
  const refillGpt1=tabs.find(t=>t.id!==cachedGpt1.id&&t.url===defaults[0]);
- assert(refillGpt1&&refillGpt1.groupId===groups.find(g=>g.title==='cached').id&&refillGpt1.autoDiscardable===false);
+ assert(refillGpt1&&refillGpt1.groupId===store.gid&&refillGpt1.autoDiscardable===false);
 
  // 3. Background new tab onBeforeNavigate (active: false)
  const cachedGem1=tabs.find(t=>t.url===defaults[1]);
@@ -157,9 +218,9 @@ eval(fs.readFileSync('common.js','utf8')+fs.readFileSync('worker.js','utf8').spl
  assert.equal(cachedGem1.active,false);
  assert.equal(cachedGpt1.active,true);
  assert.equal(cachedGem1.discarded,false);
- assert(tabs.some(t=>t.id!==cachedGem1.id&&t.url===defaults[1]&&t.groupId===groups.find(g=>g.title==='cached').id));
+ assert(tabs.some(t=>t.id!==cachedGem1.id&&t.url===defaults[1]&&t.groupId===store.gid));
 
- // 4a. Existing tab onCommitted (typed + from_address_bar) inherits non-cached tab group (both left-of-src and right-of-src)
+ // 4a. Existing tab onCommitted (typed + from_address_bar) inherits non-pool tab group (both left-of-src and right-of-src)
  await reset([...defaults]);
  const gA=await chrome.tabs.create({windowId:1,url:'https://a.example/',active:false});
  const gSrc=await chrome.tabs.create({windowId:1,url:'https://old.example/',active:true});
@@ -176,10 +237,10 @@ eval(fs.readFileSync('common.js','utf8')+fs.readFileSync('worker.js','utf8').spl
  assert.equal(cachedGpt2.index,gB.index-1);
  assert.equal(cachedGpt2.active,true);
  assert.equal(cachedGpt2.autoDiscardable,true);
- assert(tabs.some(t=>t.id!==cachedGpt2.id&&t.url===defaults[0]&&t.groupId===groups.find(g=>g.title==='cached').id));
+ assert(tabs.some(t=>t.id!==cachedGpt2.id&&t.url===defaults[0]&&t.groupId===store.gid));
 
- // Right-of-src swap inside non-cached group (cached tabs placed after work group)
- tabs=[];groups=[];store={};nextId=0;nextGid=0;emptiedWindow=false;
+ // Right-of-src swap inside non-pool group (pool tabs placed after work group)
+ tabs=[];groups=[];store={};nextId=0;nextGid=0;emptiedWindow=false;position='none';moveCalls=0;
  wins=[{id:1,type:'normal',incognito:false,focused:true}];
  list=[...defaults];
  const rA=await chrome.tabs.create({windowId:1,url:'https://ra.example/',active:false});
@@ -189,7 +250,7 @@ eval(fs.readFileSync('common.js','utf8')+fs.readFileSync('worker.js','utf8').spl
  await chrome.tabGroups.update(rGid,{title:'work2'});
  await maintain();
  rSrc.url=defaults[1];
- const cachedGemRight=tabs.find(t=>t.url===defaults[1]&&t.groupId===groups.find(g=>g.title==='cached').id);
+ const cachedGemRight=tabs.find(t=>t.url===defaults[1]&&t.groupId===store.gid);
  assert(cachedGemRight.index>rSrc.index);
  events.onCommitted({tabId:rSrc.id,frameId:0,url:defaults[1],transitionType:'typed',transitionQualifiers:['from_address_bar']});
  await queue;
@@ -201,7 +262,7 @@ eval(fs.readFileSync('common.js','utf8')+fs.readFileSync('worker.js','utf8').spl
 
  // 4b. Existing tab onCommitted (auto_bookmark & direct link)
  const bmTab=await chrome.tabs.create({windowId:1,url:defaults[1],active:true});
- const cachedGem2=tabs.find(t=>t.url===defaults[1]&&t.groupId===groups.find(g=>g.title==='cached').id);
+ const cachedGem2=tabs.find(t=>t.url===defaults[1]&&t.groupId===store.gid);
  events.onCommitted({tabId:bmTab.id,frameId:0,url:defaults[1],transitionType:'auto_bookmark',transitionQualifiers:[]});
  await queue;
  assert.equal(get(bmTab.id),undefined);
@@ -209,7 +270,7 @@ eval(fs.readFileSync('common.js','utf8')+fs.readFileSync('worker.js','utf8').spl
  assert.equal(cachedGem2.active,true);
 
  const linkTab=await chrome.tabs.create({windowId:1,url:defaults[0],active:false});
- const cachedGpt3=tabs.find(t=>t.url===defaults[0]&&t.groupId===groups.find(g=>g.title==='cached').id);
+ const cachedGpt3=tabs.find(t=>t.url===defaults[0]&&t.groupId===store.gid);
  events.onCommitted({tabId:linkTab.id,frameId:0,url:defaults[0],transitionType:'link',transitionQualifiers:[]});
  await queue;
  assert.equal(get(linkTab.id),undefined);
@@ -219,7 +280,7 @@ eval(fs.readFileSync('common.js','utf8')+fs.readFileSync('worker.js','utf8').spl
  // 5. Cross-window swap when old tab is the ONLY tab in Window 2
  wins.push({id:2,type:'normal',incognito:false,focused:false});
  const soleTab=await chrome.tabs.create({windowId:2,url:defaults[0],active:true});
- const cachedGpt4=tabs.find(t=>t.url===defaults[0]&&t.groupId===groups.find(g=>g.title==='cached').id);
+ const cachedGpt4=tabs.find(t=>t.url===defaults[0]&&t.groupId===store.gid);
  emptiedWindow=false;
  events.onCommitted({tabId:soleTab.id,frameId:0,url:defaults[0],transitionType:'typed',transitionQualifiers:['from_address_bar']});
  await queue;
@@ -230,17 +291,17 @@ eval(fs.readFileSync('common.js','utf8')+fs.readFileSync('worker.js','utf8').spl
  assert.equal(cachedGpt4.active,true);
  assert.equal(wins.find(w=>w.id===2).focused,true);
  assert.equal(winTabs(2).length,1);
- assert(tabs.some(t=>t.id!==cachedGpt4.id&&t.url===defaults[0]&&t.windowId===1&&t.groupId===groups.find(g=>g.title==='cached').id));
+ assert(tabs.some(t=>t.id!==cachedGpt4.id&&t.url===defaults[0]&&t.windowId===1&&t.groupId===store.gid));
 
  // 6. Guards that MUST NOT intercept
  await reset([...defaults]);
- const cachedGid=groups.find(g=>g.title==='cached').id;
+ const cachedGid=store.gid;
  const guardCached=tabs.find(t=>t.url===defaults[0]&&t.groupId===cachedGid);
  const assertNotIntercepted=async(tab,fn)=>{
   await fn();
   await queue;
   assert(get(tab.id),'tab should remain');
-  assert.equal(guardCached.groupId,cachedGid,'cached tab should remain in cached');
+  assert.equal(guardCached.groupId,cachedGid,'cached tab should remain in pool group');
  };
  const gBlank=await chrome.tabs.create({windowId:1,url:'chrome://newtab/',pendingUrl:defaults[0],active:true});
  await assertNotIntercepted(gBlank,()=>events.onBeforeNavigate({tabId:gBlank.id,frameId:1,url:defaults[0]}));
@@ -279,7 +340,7 @@ eval(fs.readFileSync('common.js','utf8')+fs.readFileSync('worker.js','utf8').spl
  await queue;
  assert(get(mNorm.id),'tab whose url moved away should remain');
 
- // Single-URL pool keeps same cached group alive on swap and stays collapsed
+ // Single-URL pool keeps same pool group alive on swap and stays collapsed
  await reset([defaults[0]]);
  const sTab=await chrome.tabs.create({windowId:1,url:'chrome://newtab/',pendingUrl:defaults[0],active:true});
  const sCached=tabs.find(t=>t.url===defaults[0]&&t.groupId>=0);
@@ -288,15 +349,17 @@ eval(fs.readFileSync('common.js','utf8')+fs.readFileSync('worker.js','utf8').spl
  await queue;
  assert.equal(get(sTab.id),undefined);
  assert.equal(sCached.groupId,-1);
- assert.equal(groups.filter(g=>g.title==='cached').length,1);
- assert.equal(groups.find(g=>g.title==='cached').id,origGid);
- assert.equal(groups.find(g=>g.title==='cached').collapsed,true);
+ assert.equal(groups.filter(g=>g.id===origGid).length,1);
+ const origGroup=groups.find(g=>g.id===origGid);
+ assert.equal(origGroup.title,'');
+ assert.equal(origGroup.color,'blue');
+ assert.equal(origGroup.collapsed,true);
  assert(tabs.some(t=>t.id!==sCached.id&&t.url===defaults[0]&&t.groupId===origGid));
 
- // 7. Auto-collapse lifecycle
+ // 7. Untitled blue dot & auto-collapse lifecycle
  await reset([...defaults]);
- const cg=groups.find(g=>g.title==='cached');
- assert.equal(cg.title,'cached');
+ const cg=groups.find(g=>g.id===store.gid);
+ assert.equal(cg.title,'');
  assert.equal(cg.color,'blue');
  assert.equal(cg.collapsed,true);
 
@@ -316,78 +379,222 @@ eval(fs.readFileSync('common.js','utf8')+fs.readFileSync('worker.js','utf8').spl
  await maintain(undefined,true);
  assert.equal(cg.collapsed,true);
 
- // Adding a new URL collapses an expanded cached group
+ // Adding a new URL collapses an expanded pool group
  cg.collapsed=false;
  list=[...defaults,'https://example.org/'];
  await maintain();
  assert.equal(cg.collapsed,true);
 
- // Intercept collapses an expanded cached group
+ // Intercept collapses an expanded pool group
  cg.collapsed=false;
  const colNav=await chrome.tabs.create({windowId:1,url:'chrome://newtab/',pendingUrl:defaults[0],active:true});
  events.onBeforeNavigate({tabId:colNav.id,frameId:0,url:defaults[0]});
  await queue;
- assert.equal(groups.find(g=>g.title==='cached').collapsed,true);
+ assert.equal(groups.find(g=>g.id===store.gid).collapsed,true);
 
- // 8. Duplicate open cached groups deduplication
+ // 8. Legacy cached migration, duplicate deduplication & user untitled blue group protection
+ // 8a. Legacy single 'cached' group migrates to untitled blue dot on restart
+ tabs=[];groups=[];store={};nextId=0;nextGid=0;emptiedWindow=false;position='none';
+ wins=[{id:1,type:'normal',incognito:false,focused:true}];
+ list=[...defaults];
+ const legA=await chrome.tabs.create({windowId:1,url:defaults[0],active:false});
+ const legB=await chrome.tabs.create({windowId:1,url:defaults[1],active:false});
+ const legGid=await chrome.tabs.group({tabIds:[legA.id,legB.id],createProperties:{windowId:1}});
+ await chrome.tabGroups.update(legGid,{title:'cached',color:'blue',collapsed:false});
+ await maintain(undefined,true);
+ assert.equal(groups.length,1);
+ assert.equal(groups[0].id,legGid);
+ assert.equal(groups[0].title,'');
+ assert.equal(groups[0].color,'blue');
+ assert.equal(groups[0].collapsed,true);
+ assert.equal(store.gid,legGid);
+
+ // 8b. Duplicate legacy 'cached' group deduplication preserves active tab
  await reset([...defaults]);
- const primaryGid=groups.find(g=>g.title==='cached').id;
+ const primaryGid=store.gid;
  const dupPreload=await chrome.tabs.create({windowId:1,url:defaults[0],active:false});
  const dupActive=await chrome.tabs.create({windowId:1,url:defaults[1],active:true});
  const dupGid=await chrome.tabs.group({tabIds:[dupPreload.id,dupActive.id],createProperties:{windowId:1}});
  await chrome.tabGroups.update(dupGid,{title:'cached',color:'blue',collapsed:false});
  await maintain();
- assert.equal(groups.filter(g=>g.title==='cached').length,1);
- assert.equal(groups.find(g=>g.title==='cached').id,primaryGid);
+ assert.equal(groups.filter(g=>g.title===''&&g.color==='blue').length,1);
+ assert.equal(groups.filter(g=>g.title==='cached').length,0);
+ assert.equal(store.gid,primaryGid);
  assert.equal(get(dupPreload.id),undefined);
- assert(get(dupActive.id),'active tab in duplicate cached group is preserved');
+ assert(get(dupActive.id),'active tab in duplicate legacy cached group is preserved');
  assert.equal(dupActive.groupId,-1);
 
- // Reuse non-duplicate inactive preload tab from extra cached group into primary group
+ // 8c. Duplicate collapsed untitled blue group deduplication preserves active tab
+ await reset([...defaults]);
+ const pBlueId=store.gid;
+ const dupU1=await chrome.tabs.create({windowId:1,url:defaults[0],active:false});
+ const dupU2=await chrome.tabs.create({windowId:1,url:defaults[1],active:true});
+ const dupUGid=await chrome.tabs.group({tabIds:[dupU1.id,dupU2.id],createProperties:{windowId:1}});
+ await chrome.tabGroups.update(dupUGid,{title:'',color:'blue',collapsed:true});
+ await maintain();
+ assert.equal(groups.length,1);
+ assert.equal(store.gid,pBlueId);
+ assert.equal(get(dupU1.id),undefined);
+ assert(get(dupU2.id),'active tab in collapsed duplicate untitled blue group is preserved');
+ assert.equal(dupU2.groupId,-1);
+
+ // 8d. Reuse non-duplicate inactive preload tab from expanded extra untitled blue group into primary group
  await reset([defaults[0]]);
- const p1Gid=groups.find(g=>g.title==='cached').id;
+ const p1Gid=store.gid;
  const reuseTab=await chrome.tabs.create({windowId:1,url:defaults[1],active:false});
  const extraGid=await chrome.tabs.group({tabIds:[reuseTab.id],createProperties:{windowId:1}});
- await chrome.tabGroups.update(extraGid,{title:'cached',color:'blue'});
+ await chrome.tabGroups.update(extraGid,{title:'',color:'blue',collapsed:false});
  list=[...defaults];
  await maintain();
- assert.equal(groups.filter(g=>g.title==='cached').length,1);
+ assert.equal(groups.length,1);
  assert.equal(reuseTab.groupId,p1Gid);
  assert.equal(groups.find(g=>g.id===p1Gid).collapsed,true);
 
- // 9. Untitled savedGid recovery & renamed group safety
- tabs=[];groups=[];store={};nextId=0;nextGid=0;emptiedWindow=false;failGroupUpdate=true;
+ // 8e. Browser restart recovery (store = {}) adopts restored untitled blue group without creating duplicates
+ await reset([...defaults]);
+ const preRestartGid=store.gid;
+ const preRestartIds=tabs.map(t=>t.id);
+ store={};
+ await maintain();
+ assert.equal(groups.length,1);
+ assert.equal(store.gid,preRestartGid);
+ assert.deepEqual(tabs.map(t=>t.id),preRestartIds);
+
+ // 8f. User's own untitled blue groups are protected (both non-pool URLs and expanded active matching URL)
+ await reset([...defaults]);
+ const userOtherTab=await chrome.tabs.create({windowId:1,url:'https://user.example/',active:false});
+ const userOtherGid=await chrome.tabs.group({tabIds:[userOtherTab.id],createProperties:{windowId:1}});
+ await chrome.tabGroups.update(userOtherGid,{title:'',color:'blue',collapsed:true});
+ const userActTab=await chrome.tabs.create({windowId:1,url:defaults[0],active:true});
+ const userActGid=await chrome.tabs.group({tabIds:[userActTab.id],createProperties:{windowId:1}});
+ await chrome.tabGroups.update(userActGid,{title:'',color:'blue',collapsed:false});
+ await maintain();
+ assert.equal(userOtherTab.groupId,userOtherGid);
+ assert.equal(userActTab.groupId,userActGid);
+ assert.equal(groups.length,3);
+
+ // 9. Untitled savedGid recovery (gidReady: false -> true) & renamed group safety
+ tabs=[];groups=[];store={};nextId=0;nextGid=0;emptiedWindow=false;failGroupUpdate=true;position='none';
  wins=[{id:1,type:'normal',incognito:false,focused:true}];
  list=[defaults[0]];
  await maintain().catch(()=>{});
  assert.equal(groups.length,1);
  assert.equal(groups[0].title,'');
+ assert.equal(groups[0].color,'grey');
+ assert.equal(groups[0].collapsed,false);
  const recoveredGid=groups[0].id;
  assert.equal(store.gid,recoveredGid);
+ assert.equal(store.gidReady,false);
  await maintain();
  assert.equal(groups.length,1);
  assert.equal(groups[0].id,recoveredGid);
- assert.equal(groups[0].title,'cached');
+ assert.equal(groups[0].title,'');
  assert.equal(groups[0].color,'blue');
  assert.equal(groups[0].collapsed,true);
+ assert.equal(store.gidReady,true);
+ groups[0].collapsed=false;
+ await maintain();
+ assert.equal(groups[0].collapsed,false);
 
- // Renamed group is never hijacked back to cached
+ // Renamed group is never hijacked back
  groups[0].title='work';
  await maintain();
  assert.equal(groups.filter(g=>g.title==='work').length,1);
- assert.equal(groups.filter(g=>g.title==='cached').length,1);
- assert.notEqual(groups.find(g=>g.title==='cached').id,recoveredGid);
+ assert.equal(groups.filter(g=>g.title===''&&g.color==='blue').length,1);
+ assert.notEqual(store.gid,recoveredGid);
 
- // 10. Event listeners wrapped safely (object args do not corrupt setTimeout delay)
+ // 10. Fixed positioning options ('none', 'left', 'right') & no redundant moves
+ // 10a. 'none' leaves group in place where created
+ tabs=[];groups=[];store={};nextId=0;nextGid=0;emptiedWindow=false;failGroupUpdate=false;moveCalls=0;position='none';
+ wins=[{id:1,type:'normal',incognito:false,focused:true}];
+ list=[...defaults];
+ const leftU1=await chrome.tabs.create({windowId:1,url:'https://left1.example/',active:false});
+ const leftU2=await chrome.tabs.create({windowId:1,url:'https://left2.example/',active:true});
+ await maintain();
+ assert.equal(moveCalls,0);
+ assert.deepEqual(winTabs(1).filter(t=>t.groupId===store.gid).map(t=>t.index),[2,3]);
+ const rightU3=await chrome.tabs.create({windowId:1,url:'https://right3.example/',active:true});
+ await maintain();
+ assert.equal(moveCalls,0);
+ assert.deepEqual(winTabs(1).filter(t=>t.groupId===store.gid).map(t=>t.index),[2,3]);
+ assert.equal(rightU3.index,4);
+
+ // 10b. 'left' without pinned tabs moves to index 0, stays idempotent, recovers after drag
+ tabs=[];groups=[];store={};nextId=0;nextGid=0;emptiedWindow=false;failGroupUpdate=false;moveCalls=0;position='left';
+ wins=[{id:1,type:'normal',incognito:false,focused:true}];
+ list=[...defaults];
+ const lA=await chrome.tabs.create({windowId:1,url:'https://la.example/',active:false});
+ const lB=await chrome.tabs.create({windowId:1,url:'https://lb.example/',active:true});
+ await maintain();
+ assert.deepEqual(winTabs(1).filter(t=>t.groupId===store.gid).map(t=>t.index),[0,1]);
+ assert.equal(lA.index,2);
+ assert.equal(lB.index,3);
+ const leftMoves0=moveCalls;
+ await maintain();
+ assert.equal(moveCalls,leftMoves0);
+ await chrome.tabGroups.move(store.gid,{index:-1});
+ assert.deepEqual(winTabs(1).filter(t=>t.groupId===store.gid).map(t=>t.index),[2,3]);
+ events.onMoved();
+ await wait();await queue;
+ assert.deepEqual(winTabs(1).filter(t=>t.groupId===store.gid).map(t=>t.index),[0,1]);
+
+ // 10c. 'left' with pinned tabs places pool right after pinned tabs and responds to unpin
+ tabs=[];groups=[];store={};nextId=0;nextGid=0;emptiedWindow=false;failGroupUpdate=false;moveCalls=0;position='left';
+ wins=[{id:1,type:'normal',incognito:false,focused:true}];
+ list=[...defaults];
+ const pin1=await chrome.tabs.create({windowId:1,url:'https://pin1.example/',active:false,pinned:true});
+ const pin2=await chrome.tabs.create({windowId:1,url:'https://pin2.example/',active:false,pinned:true});
+ const norm1=await chrome.tabs.create({windowId:1,url:'https://norm1.example/',active:true});
+ await maintain();
+ assert.deepEqual(winTabs(1).filter(t=>t.groupId===store.gid).map(t=>t.index),[2,3]);
+ assert.equal(norm1.index,4);
+ const pinMoves0=moveCalls;
+ await maintain();
+ assert.equal(moveCalls,pinMoves0);
+ pin2.pinned=false;
+ events.onUpdated(pin2.id,{pinned:false},pin2);
+ await wait();await queue;
+ assert.deepEqual(winTabs(1).filter(t=>t.groupId===store.gid).map(t=>t.index),[1,2]);
+ assert.equal(pin1.index,0);
+
+ // 10d. 'right' places pool at end and responds to new tabs via onCreated
+ await reset([...defaults],'right');
+ assert.deepEqual(winTabs(1).filter(t=>t.groupId===store.gid).map(t=>t.index),[0,1]);
+ const rightMoves0=moveCalls;
+ await maintain();
+ assert.equal(moveCalls,rightMoves0);
+ const newT=await chrome.tabs.create({windowId:1,url:'https://newtab.example/',active:true});
+ events.onCreated(newT);
+ await wait();await queue;
+ assert.equal(newT.index,0);
+ assert.deepEqual(winTabs(1).filter(t=>t.groupId===store.gid).map(t=>t.index),[1,2]);
+ const rightMoves1=moveCalls;
+ await maintain();
+ assert.equal(moveCalls,rightMoves1);
+
+ // 10e. storage.onChanged triggers reposition and collapse only for local area
+ groups.find(g=>g.id===store.gid).collapsed=false;
+ position='left';
+ events.onChanged({position:{oldValue:'right',newValue:'left'}},'sync');
+ await wait();await queue;
+ assert.deepEqual(winTabs(1).filter(t=>t.groupId===store.gid).map(t=>t.index),[1,2]);
+ assert.equal(groups.find(g=>g.id===store.gid).collapsed,false);
+
+ events.onChanged({position:{oldValue:'right',newValue:'left'}},'local');
+ await wait();await queue;
+ assert.deepEqual(winTabs(1).filter(t=>t.groupId===store.gid).map(t=>t.index),[0,1]);
+ assert.equal(groups.find(g=>g.id===store.gid).collapsed,true);
+
+ // 11. Event listeners wrapped safely (object args do not corrupt setTimeout delay)
  await reset([...defaults]);
- const gListener=groups.find(g=>g.title==='cached');
+ const gListener=groups.find(g=>g.id===store.gid);
  gListener.collapsed=false;
  events.onCreated({id:99});
  events.onAlarm({name:'repair'});
- await wait();
+ await wait();await queue;
  assert.equal(gListener.collapsed,false);
 
- // Empty pool / no cached tab available leaves navigation untouched
+ // Empty pool / no pool tab available leaves navigation untouched
  list=[];
  await maintain();
  const gEmpty=await chrome.tabs.create({windowId:1,url:defaults[0],active:true});

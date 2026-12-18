@@ -13,7 +13,7 @@
     "service_worker": "worker.js"
   },
   "action": {
-    "default_title": "补齐 cached"
+    "default_title": "补齐预加载标签"
   },
   "commands": {
     "gpt": {

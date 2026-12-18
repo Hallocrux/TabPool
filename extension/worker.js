@@ -1,15 +1,51 @@
 importScripts('common.js');
 const T=chrome.tabs,G=chrome.tabGroups,S=chrome.storage.session;
-async function maintain(key,collapse=false){
- const {list}=await chrome.storage.local.get({list:[]});
- const {owned={},rates={},gid:savedGid=null}=await S.get(['owned','rates','gid']);
- const wins=(await chrome.windows.getAll({windowTypes:['normal']})).filter(w=>!w.incognito);
- const cachedGroups=(await G.query({title:'cached'})).filter(g=>wins.some(w=>w.id===g.windowId));
- let group=cachedGroups.find(g=>g.id===savedGid)||cachedGroups[0];
- if(!group && savedGid!=null){
-  const g=await G.get(savedGid).catch(()=>null);
-  if(g && (!g.title||g.title==='cached') && wins.some(w=>w.id===g.windowId))group=g;
+async function findPoolGroups(wins,list,savedGid){
+ const winIds=new Set(wins.map(w=>w.id));
+ const all=(await G.query({})).filter(g=>winIds.has(g.windowId));
+ let group=null;
+ const extras=[];
+ if(savedGid!=null){
+  const sg=all.find(g=>g.id===savedGid);
+  if(sg && (!sg.title||sg.title==='cached'))group=sg;
  }
+ for(const g of all){
+  if(group && g.id===group.id)continue;
+  let isPool=false;
+  if(g.title==='cached'){
+   const em=await T.query({groupId:g.id});
+   isPool=em.length>0 && em.some(t=>!!match(t,list));
+  }else if(!g.title && g.color==='blue' && list.length){
+   const em=await T.query({groupId:g.id});
+   isPool=em.length>0 && em.every(t=>!!match(t,list)) && (g.collapsed||em.every(t=>!t.active));
+  }
+  if(!isPool)continue;
+  if(!group)group=g;
+  else extras.push(g);
+ }
+ return {group,extras};
+}
+async function positionGroup(gid,windowId,position){
+ const pos=normalizePosition(position);
+ if(pos==='none')return;
+ const winTabs=await T.query({windowId});
+ const groupTabs=winTabs.filter(t=>t.groupId===gid);
+ if(!groupTabs.length)return;
+ if(pos==='left'){
+  const pinnedCount=winTabs.filter(t=>t.pinned).length;
+  const firstIndex=Math.min(...groupTabs.map(t=>t.index));
+  if(firstIndex!==pinnedCount)await G.move(gid,{index:pinnedCount});
+ }else if(pos==='right'){
+  const lastIndex=Math.max(...groupTabs.map(t=>t.index));
+  if(lastIndex!==winTabs.length-1)await G.move(gid,{index:-1});
+ }
+}
+async function maintain(key,collapse=false){
+ const {list,position='none'}=await chrome.storage.local.get({list:[],position:'none'});
+ const pos=normalizePosition(position);
+ const {owned={},rates={},gid:savedGid=null,gidReady=true}=await S.get(['owned','rates','gid','gidReady']);
+ const wins=(await chrome.windows.getAll({windowTypes:['normal']})).filter(w=>!w.incognito);
+ const {group,extras}=await findPoolGroups(wins,list,savedGid);
  let gid=group?.id;
  const windowId=group?.windowId??(wins.find(w=>w.focused)||wins[0])?.id;
  const members=group?await T.query({groupId:gid}):[];
@@ -19,8 +55,7 @@ async function maintain(key,collapse=false){
    if(k&&!ready.has(k))ready.set(k,t.id);
  }
  let createdGroup=false, addedToGroup=false;
- for(const eg of cachedGroups){
-  if(!group||eg.id===group.id)continue;
+ for(const eg of extras){
   const em=await T.query({groupId:eg.id});
   for(const t of em){
    const k=match(t,list);
@@ -67,8 +102,9 @@ async function maintain(key,collapse=false){
      if(gid===undefined){
        gid=await T.group({tabIds:[id],createProperties:{windowId}});
        createdGroup=true;
-       await S.set({gid});
-       await G.update(gid,{title:'cached',color:'blue',collapsed:true});
+       await S.set({gid,gidReady:false});
+       await G.update(gid,{title:'',color:'blue',collapsed:true});
+       await S.set({gidReady:true});
      }else{
        await T.group({groupId:gid,tabIds:[id]});
        addedToGroup=true;
@@ -87,17 +123,21 @@ async function maintain(key,collapse=false){
      await T.update(id,{active:true});
    }
  }
- if((gid??null)!==savedGid)await S.set({gid:gid??null});
+ const nextGidReady=gid===undefined?true:(gid===savedGid?gidReady:true);
+ if((gid??null)!==savedGid || nextGidReady!==gidReady)await S.set({gid:gid??null,gidReady:nextGidReady});
  if(gid!==undefined){
   const g=await G.get(gid).catch(()=>null);
   if(g){
    const cur=await T.query({groupId:gid});
-   const wantCol=(createdGroup||addedToGroup||collapse||!g.title) && !key && !cur.some(t=>t.active);
+   const needsInit=gid===savedGid && !gidReady;
+   const wantCol=(createdGroup||addedToGroup||collapse||needsInit) && !key && !cur.some(t=>t.active);
    const patch={};
-   if(g.title!=='cached')patch.title='cached';
+   if((g.title||'')!=='')patch.title='';
    if(g.color!=='blue')patch.color='blue';
    if(wantCol&&!g.collapsed)patch.collapsed=true;
    if(Object.keys(patch).length)await G.update(gid,patch);
+   if(needsInit)await S.set({gidReady:true});
+   await positionGroup(gid,g.windowId,pos);
   }
  }
 }
@@ -128,8 +168,7 @@ async function intercept(d,stage){
  const wins=(await chrome.windows.getAll({windowTypes:['normal']})).filter(w=>!w.incognito);
  if(!wins.some(w=>w.id===src.windowId))return;
  const {gid:savedGid=null}=await S.get(['gid']);
- const cachedGroups=(await G.query({title:'cached'})).filter(g=>wins.some(w=>w.id===g.windowId));
- const group=cachedGroups.find(g=>g.id===savedGid)||cachedGroups[0];
+ const {group}=await findPoolGroups(wins,list,savedGid);
  if(!group||src.groupId===group.id)return;
  const members=await T.query({groupId:group.id});
  const cached=members.find(t=>match(t,list)===target&&t.id!==src.id);
@@ -148,7 +187,7 @@ async function intercept(d,stage){
  const wasActive=src.active, targetGroupId=src.groupId;
  await T.ungroup(cached.id);
  const curSrc=await T.get(src.id).catch(()=>null);
- if(!curSrc){await maintain(undefined,true);return}
+ if(!curSrc){await maintain(undefined,true).catch(e=>{console.warn(e);schedule(350,true);});return}
  await T.move(cached.id,{windowId:curSrc.windowId,index:curSrc.index});
  if(targetGroupId>=0 && targetGroupId!==group.id){
   await T.group({groupId:targetGroupId,tabIds:[cached.id]}).catch(()=>{});
@@ -162,7 +201,7 @@ async function intercept(d,stage){
   await T.reload(cached.id).catch(()=>{});
  }
  await T.remove(curSrc.id).catch(()=>{});
- await maintain(undefined,true);
+ await maintain(undefined,true).catch(e=>{console.warn(e);schedule(350,true);});
 }
 let queue=Promise.resolve(), timer, retries=0, wantCollapse=false;
 function run(key,collapse=false){
@@ -187,10 +226,10 @@ chrome.runtime.onStartup.addListener(start);
 chrome.alarms.onAlarm.addListener(()=>schedule());
 chrome.action.onClicked.addListener(()=>run(undefined,true));
 chrome.commands.onCommand.addListener(key=>run(key));
-chrome.storage.onChanged.addListener((changes,area)=>{if(area==='local'&&changes.list)schedule(100,true)});
-for(const event of [T.onMoved,T.onAttached,T.onDetached,T.onRemoved,T.onReplaced,G.onRemoved,chrome.windows.onCreated])event.addListener(()=>schedule());
+chrome.storage.onChanged.addListener((changes,area)=>{if(area==='local'&&(changes.list||changes.position))schedule(100,true)});
+for(const event of [T.onCreated,T.onMoved,T.onAttached,T.onDetached,T.onRemoved,T.onReplaced,G.onMoved,G.onRemoved,chrome.windows.onCreated])event.addListener(()=>schedule());
 T.onUpdated.addListener((id,c,t)=>{
- if('groupId' in c || (t.groupId>=0 && (c.url||c.status==='complete'||c.discarded)))schedule();
+ if('groupId' in c || 'pinned' in c || (t.groupId>=0 && (c.url||c.status==='complete'||c.discarded)))schedule();
 });
 chrome.webNavigation.onBeforeNavigate.addListener(d=>{if(isMainNav(d))handleNav(d,'before')});
 chrome.webNavigation.onCommitted.addListener(d=>{if(isMainNav(d)&&canInterceptCommitted(d))handleNav(d,'committed')});

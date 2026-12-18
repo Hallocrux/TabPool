@@ -1,8 +1,8 @@
 # TabPool privacy policy
 
-TabPool uses Chrome’s tabs permission to compare tab URLs with your list, open replacements, swap preloaded tabs into place when matched, activate shortcuts and request protection against automatic discarding. The tabGroups permission manages the cached group. The webNavigation permission observes top-level navigation URLs and transition types locally to replace matching address bar, new tab, or bookmark navigations with preloaded tabs while skipping reloads, back/forward history, form submissions and redirects. Alarms trigger a periodic repair check.
+TabPool uses Chrome’s tabs permission to compare tab URLs with your list, open replacements, swap preloaded tabs into place when matched, activate shortcuts and request protection against automatic discarding. The tabGroups permission manages and optionally positions the dedicated preload tab group. The webNavigation permission observes top-level navigation URLs and transition types locally to replace matching address bar, new tab, or bookmark navigations with preloaded tabs while skipping reloads, back/forward history, form submissions and redirects. Alarms trigger a periodic repair check.
 
-The extension stores your URL list in local extension storage. Session storage tracks managed tab IDs, previous discard settings and recent creation times by URL. No analytics, advertising, remote code or developer-operated server is used. TabPool does not read page contents or send browsing data to its developer.
+The extension stores your URL list and tab group position preference in local extension storage. Session storage tracks managed tab IDs, the preload group ID, previous discard settings and recent creation times by URL. No analytics, advertising, remote code or developer-operated server is used. TabPool does not read page contents or send browsing data to its developer.
 
 Preloading makes normal browser requests to the websites you choose, including normal browser cookies and redirects. Those sites apply their own privacy policies. Chrome may also record visits in its history. Avoid private tokens in URLs.
 
