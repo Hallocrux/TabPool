@@ -1,0 +1,157 @@
+name: Build and Release
+
+on:
+  push:
+    branches:
+      - main
+    tags:
+      - 'v*'
+  pull_request:
+  release:
+    types:
+      - published
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag to package (e.g. v2.2.0). Leave empty for the latest release.'
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Run unit tests
+        run: node test.cjs
+
+      - name: Validate manifest and test extension archive
+        run: |
+          node -e '
+            const fs = require("fs");
+            const m = JSON.parse(fs.readFileSync("extension/manifest.json", "utf8"));
+            if (!m.manifest_version || !m.name || !m.version) {
+              throw new Error("Invalid extension/manifest.json");
+            }
+            console.log(`Manifest OK: ${m.name} ${m.version}`);
+          '
+          (cd extension && zip -r "${{ runner.temp }}/TabPool.zip" . -x '.*' '*/.*')
+          unzip -t "${{ runner.temp }}/TabPool.zip"
+          unzip -Z1 "${{ runner.temp }}/TabPool.zip" | grep -qx 'manifest.json'
+
+      - name: Upload test build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: TabPool-extension
+          path: ${{ runner.temp }}/TabPool.zip
+          retention-days: 7
+
+  release:
+    needs: test
+    if: >-
+      github.event_name == 'release' ||
+      startsWith(github.ref, 'refs/tags/v') ||
+      github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    concurrency:
+      group: release-${{ github.event.release.tag_name || inputs.tag || github.ref_name }}
+      cancel-in-progress: false
+    steps:
+      - name: Resolve target tag
+        id: meta
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+          REF_NAME: ${{ github.ref_name }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT_NAME" = "release" ]; then
+            TAG="$RELEASE_TAG"
+          elif [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            TAG="$INPUT_TAG"
+            if [ -z "$TAG" ]; then
+              TAG=$(gh release list -R "$REPO" --limit 1 --json tagName --jq '.[0].tagName // empty')
+            fi
+            if [ -z "$TAG" ]; then
+              TAG=$(gh api "repos/${REPO}/tags?per_page=1" --jq '.[0].name // empty')
+            fi
+          else
+            TAG="$REF_NAME"
+          fi
+          if [ -z "$TAG" ]; then
+            echo "::error::Could not resolve target tag for release."
+            exit 1
+          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout tagged source
+        uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ steps.meta.outputs.tag }}
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Run unit tests on tag
+        run: node test.cjs
+
+      - name: Verify version and package extension zip
+        id: pkg
+        env:
+          TAG: ${{ steps.meta.outputs.tag }}
+        run: |
+          set -euo pipefail
+          VERSION=$(node -e '
+            const fs = require("fs");
+            const m = JSON.parse(fs.readFileSync("extension/manifest.json", "utf8"));
+            if (!/^\d+(\.\d+){0,3}$/.test(m.version || "")) {
+              throw new Error(`Invalid manifest version: ${m.version}`);
+            }
+            process.stdout.write(m.version);
+          ')
+          if [[ "$TAG" =~ ^v([0-9]+(\.[0-9]+){0,3})$ ]]; then
+            TAG_VER="${BASH_REMATCH[1]}"
+            if [ "$TAG_VER" != "$VERSION" ]; then
+              echo "::error::Tag $TAG does not match extension/manifest.json version $VERSION"
+              exit 1
+            fi
+          fi
+          ZIP_NAME="TabPool-${TAG}.zip"
+          ZIP_PATH="${{ runner.temp }}/${ZIP_NAME}"
+          (cd extension && zip -r "$ZIP_PATH" . -x '.*' '*/.*')
+          unzip -t "$ZIP_PATH"
+          unzip -Z1 "$ZIP_PATH" | grep -qx 'manifest.json'
+          echo "zip_path=$ZIP_PATH" >> "$GITHUB_OUTPUT"
+
+      - name: Create or update GitHub Release asset
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.meta.outputs.tag }}
+          ZIP_PATH: ${{ steps.pkg.outputs.zip_path }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          if gh release view "$TAG" -R "$REPO" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$ZIP_PATH" -R "$REPO" --clobber
+          else
+            gh release create "$TAG" "$ZIP_PATH" -R "$REPO" \
+              --title "TabPool ${TAG}" \
+              --generate-notes
+          fi
