@@ -30,8 +30,11 @@ After completing and verifying any requested code or documentation change, proac
 
 ### Releases
 
-- Do **not** bump `extension/manifest.json` `version` or push a `vX.Y.Z` tag unless releasing a new version or explicitly asked.
-- When releasing: bump `extension/manifest.json` `version` to `X.Y.Z`, commit `Release TabPool X.Y.Z`, push `main`, then create and push tag `vX.Y.Z` (`.github/workflows/release.yml` verifies tag/manifest parity, runs `node test.cjs`, builds `TabPool-vX.Y.Z.zip`, and creates/updates the GitHub Release).
+- Whenever a change modifies files under `extension/` (code, UI, icons, or manifest), proactively cut and publish a new release without waiting to be asked:
+  - Bump `extension/manifest.json` `version` using SemVer: `minor` bump (`X.(Y+1).0`) for new features or user-facing behavior changes; `patch` bump (`X.Y.(Z+1)`) for bug fixes or small tweaks.
+  - Commit the feature/fix changes (either including the version bump or followed by a `Release TabPool X.Y.Z` commit), push `origin main`, then create and push tag `vX.Y.Z`.
+  - Monitor `.github/workflows/release.yml` on tag `vX.Y.Z` (which verifies tag/manifest parity, runs `node test.cjs`, builds `TabPool-vX.Y.Z.zip`, and publishes the GitHub Release) and confirm the Release and `TabPool-vX.Y.Z.zip` asset are published.
+- For non-extension changes (e.g., docs-only, tests-only, CI-only, or `AGENTS.md` updates that do not touch `extension/`), commit and push to `origin main` without bumping `version` or pushing a new tag.
 
 ### Safety
 
