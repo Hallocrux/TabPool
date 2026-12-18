@@ -1,6 +1,6 @@
 # TabPool
 
-Keep one preloaded Chrome tab per URL in a group named **cached**. Drag a tab out to use it, or start a conversation that changes the URL. TabPool leaves your work open and loads a replacement in the background.
+Keep one preloaded Chrome tab per URL in a group named **cached**. Drag a tab out to use it, navigate from the address bar, new tab, or bookmarks to swap it in place, or start a conversation that changes the URL. TabPool leaves your work open and loads a replacement in the background.
 
 ## Install
 
@@ -12,10 +12,13 @@ Keep one preloaded Chrome tab per URL in a group named **cached**. Drag a tab ou
 
 右键扩展图标打开「选项」。保存列表后，TabPool 会在一个普通窗口中维护名为 **cached** 的专用组。请勿与其他同名组混用。拖走、关闭或进入具体对话后，扩展会在后台补页。清空列表并保存可暂停补页，原页面会保留。
 
+- 在地址栏（`Ctrl+L` / `Cmd+L`）、空白新标签页、书签或扩展打开链接（如 Surfingkeys 的 `t` / `o` / `b` 等）访问列表中的网址时，若 **cached** 中已有就绪页，会将其移至当前标签位置并移出组（保留原非 `cached` 分组），关闭触发跳转的标签页并在后台立即补下一页。
+- 不会拦截刷新（`F5`）、前进/后退、表单提交、站内链接跳转重定向、固定标签页、无痕/弹窗窗口，以及子框架或预渲染导航；单页应用站内点击跳转也不拦截。
 - `Alt+Shift+C` 打开已配置的 ChatGPT 首页，`Alt+Shift+G` 打开 Gemini 首页。可在 `chrome://extensions/shortcuts` 调整。
-- 只为常驻页请求禁止自动回收。手动拖出后恢复原设置。Chrome 仍可能冻结后台页。
-- 网址包含查询参数和锚点。Gemini 默认地址也匹配带账户编号的应用首页。若输入内容后网址不变，请手动拖出。
+- 只为常驻页请求禁止自动回收。手动拖出或替换后恢复原设置。Chrome 仍可能冻结后台页。
+- 网址包含查询参数和锚点。Gemini 默认地址也匹配带账户编号的应用首页；导航截获同时支持 `http://` 与尾部斜杠差异。若输入内容后网址不变，请手动拖出。
 - 地址重定向可能触发重复补页，每个地址每分钟最多新建五次。请使用登录后稳定的网址，避免一次性链接、支付、退出登录等会触发操作的地址。
+- **cached** 组在组内无激活标签页时会自动保持折叠，并在发现多个同名打开组时自动合并清理。若 Chrome 书签栏开启了标签页组保存功能，关闭整个组、关闭窗口或重启未恢复会话时，Chrome 自身会残留历史「已保存的标签页组」（扩展 API 无法删除）；建议开启 Chrome「启动时：继续浏览上次打开的网页」以减少重启生成副本，书签栏残留副本可右键「删除组」清理。
 - 后台打开页面会占用内存和流量。关闭整个组也会触发重建。
 
 ## Development

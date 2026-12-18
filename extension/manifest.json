@@ -6,7 +6,8 @@
     "tabGroups",
     "alarms",
     "storage",
-    "tabs"
+    "tabs",
+    "webNavigation"
   ],
   "background": {
     "service_worker": "worker.js"

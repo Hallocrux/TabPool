@@ -1,6 +1,6 @@
 <!doctype html><html lang="zh"><meta charset="utf-8"><title>TabPool</title>
 <style>body{margin:8vh auto;width:min(680px,90%);font:16px/1.6 system-ui;color:#192945}textarea{box-sizing:border-box;width:100%;padding:14px;border-radius:8px;font:15px/1.7 monospace}button{padding:9px 18px;border:0;border-radius:7px;background:#214cc2;color:white;margin:12px 8px 0 0}p{color:#52617a}</style>
-<h1>TabPool · 常驻网址</h1><p>首次使用请填入网址，保存后开始预加载。每行一个完整网址，包含路径、查询参数和锚点。请填登录后稳定停留的地址。留空保存可暂停补页。移除网址会把对应标签移出组，保留页面。</p>
+<h1>TabPool · 常驻网址</h1><p>首次使用请填入网址，保存后开始预加载。每行一个完整网址，包含路径、查询参数和锚点。请填登录后稳定停留的地址。留空保存可暂停补页。移除网址会把对应标签移出组，保留页面。从地址栏、新标签页或书签打开列表中的网址时，也会将预加载标签原位替换并移出组，同时在后台补齐下一页。</p>
 <textarea rows="10" spellcheck="false" aria-label="常驻网址"></textarea>
 <button id="save">保存并应用</button><button id="reset">填入 ChatGPT 和 Gemini</button><output></output>
 <p>请将 cached 组专用于预加载。每个地址每分钟最多新建 5 次，避免重定向反复开页。配置仅保存在本机。</p>
