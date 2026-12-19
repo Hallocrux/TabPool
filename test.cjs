@@ -1,6 +1,6 @@
 process.chdir(__dirname+'/extension');
 const assert=require('node:assert/strict'),fs=require('fs');
-let list=["https://chatgpt.com/","https://gemini.google.com/app"],position='none',store={},tabs=[],groups=[],wins=[{id:1,type:'normal',incognito:false,focused:true}],events={},nextId=0,nextGid=0,emptiedWindow=false,failGroupUpdate=false,moveCalls=0;
+let list=["https://chatgpt.com/","https://gemini.google.com/app"],position='none',groupName='',groupColor='blue',theme='system',redirects={},store={},tabs=[],groups=[],wins=[{id:1,type:'normal',incognito:false,focused:true}],events={},nextId=0,nextGid=0,emptiedWindow=false,failGroupUpdate=false,moveCalls=0;
 const api=o=>new Proxy(o,{get:(o,k)=>o[k]||{addListener:f=>events[k]=f}});
 const get=id=>tabs.find(t=>t.id===id);
 const winTabs=wId=>tabs.filter(t=>t.windowId===wId).sort((a,b)=>a.index-b.index);
@@ -135,12 +135,20 @@ global.chrome={
  storage:api({
   local:{
    get:async(d={})=>{
-    const vals={list,position};
+    const vals={list,position,groupName,groupColor,theme,redirects:structuredClone(redirects)};
     if(typeof d==='string')return vals[d]!==undefined?{[d]:vals[d]}:{};
     if(Array.isArray(d))return Object.fromEntries(d.filter(k=>vals[k]!==undefined).map(k=>[k,vals[k]]));
     const out={};
     for(const [k,def] of Object.entries(d))out[k]=vals[k]!==undefined?vals[k]:def;
     return out;
+   },
+   set:async p=>{
+    if('list' in p)list=structuredClone(p.list);
+    if('position' in p)position=p.position;
+    if('groupName' in p)groupName=p.groupName;
+    if('groupColor' in p)groupColor=p.groupColor;
+    if('theme' in p)theme=p.theme;
+    if('redirects' in p)redirects=structuredClone(p.redirects);
    }
   },
   session:{get:async()=>structuredClone(store),set:async p=>Object.assign(store,structuredClone(p))}
@@ -154,17 +162,33 @@ eval(fs.readFileSync('common.js','utf8')+fs.readFileSync('worker.js','utf8').spl
  get(1).groupId=-1;events.onUpdated(1,{groupId:-1},get(1));await wait();
  assert.equal(tabs.length,3);assert(get(1).autoDiscardable);assert(!get(3).autoDiscardable);
  get(2).groupId=5;events.onAttached();await wait();assert.equal(tabs.length,4);assert(get(2).autoDiscardable);
+ events.onActivated({tabId:3});await queue;
  get(3).url+='c/123';await maintain();assert.equal(get(3).groupId,-1);assert(get(3).autoDiscardable);
  list=[...defaults,'https://example.org/'];await maintain();assert.equal(tabs.length,6);
  await maintain();assert.equal(tabs.length,6);
  list=[];await maintain();assert(tabs.every(t=>t.autoDiscardable));
 
- // 1. matchNav & normalizePosition cases
+ // 1. matchNav & normalizer cases
  assert.equal(normalizePosition('none'),'none');
  assert.equal(normalizePosition('left'),'left');
  assert.equal(normalizePosition('right'),'right');
  assert.equal(normalizePosition(undefined),'none');
  assert.equal(normalizePosition('middle'),'none');
+ assert.equal(normalizeGroupName('  AI  '),'AI');
+ assert.equal(normalizeGroupName('   '),'');
+ assert.equal(normalizeGroupName(null),'');
+ assert.equal(normalizeGroupColor('purple'),'purple');
+ assert.equal(normalizeGroupColor('grey'),'grey');
+ assert.equal(normalizeGroupColor('invalid'),'blue');
+ assert.equal(normalizeGroupColor(undefined),'blue');
+ assert.equal(normalizeTheme('dark'),'dark');
+ assert.equal(normalizeTheme('light'),'light');
+ assert.equal(normalizeTheme('system'),'system');
+ assert.equal(normalizeTheme('sepia'),'system');
+ assert.equal(canPersistRedirect('https://antigravity.google.com/','https://antigravity.google.com/remote'),true);
+ assert.equal(canPersistRedirect('https://notion.so/','https://www.notion.so/home'),true);
+ assert.equal(canPersistRedirect('https://antigravity.google.com/','https://accounts.google.com/signin'),false);
+ assert.equal(canPersistRedirect('https://antigravity.google.com/','https://antigravity.google.com/'),false);
  assert.equal(matchNav('https://chatgpt.com/',defaults),defaults[0]);
  assert.equal(matchNav('http://chatgpt.com/',defaults),defaults[0]);
  assert.equal(matchNav('https://example.org/foo',['https://example.org/foo/']),'https://example.org/foo/');
@@ -179,12 +203,17 @@ eval(fs.readFileSync('common.js','utf8')+fs.readFileSync('worker.js','utf8').spl
  assert.equal(matchNav('https://chatgpt.com/?q=hi',defaults),undefined);
  assert.equal(matchNav('chrome://newtab/',defaults),undefined);
  assert.equal(matchNav('not-a-url',defaults),undefined);
+ assert.equal(matchNav('https://antigravity.google.com/remote',['https://antigravity.google.com/'],{'https://antigravity.google.com/':'https://antigravity.google.com/remote'}),'https://antigravity.google.com/');
+ assert.equal(matchNav('https://antigravity.google.com/remote/',['https://antigravity.google.com/'],{'https://antigravity.google.com/':'https://antigravity.google.com/remote'}),'https://antigravity.google.com/');
 
- const reset=async(urls,pos='none')=>{
-  tabs=[];groups=[];store={};nextId=0;nextGid=0;emptiedWindow=false;failGroupUpdate=false;moveCalls=0;
+ const reset=async(urls,pos='none',gName='',gColor='blue')=>{
+  tabs=[];groups=[];store={};redirects={};nextId=0;nextGid=0;emptiedWindow=false;failGroupUpdate=false;moveCalls=0;
   wins=[{id:1,type:'normal',incognito:false,focused:true}];
   list=urls;
   position=pos;
+  groupName=gName;
+  groupColor=gColor;
+  theme='system';
   await maintain();
  };
 
@@ -601,6 +630,179 @@ eval(fs.readFileSync('common.js','utf8')+fs.readFileSync('worker.js','utf8').spl
  events.onCommitted({tabId:gEmpty.id,frameId:0,url:defaults[0],transitionType:'typed',transitionQualifiers:['from_address_bar']});
  await queue;
  assert(get(gEmpty.id),'tab remains when pool is empty');
+
+ // 12. Redirect handling (fixes infinite loop for e.g. antigravity.google.com -> /remote)
+ const agRoot='https://antigravity.google.com/';
+ const agRemote='https://antigravity.google.com/remote';
+ await reset([agRoot]);
+ assert.equal(tabs.length,1);
+ const agTab=tabs[0];
+ assert.equal(agTab.groupId,store.gid);
+
+ // 12a. Inactive tab redirects from / to /remote (server or SPA redirect): stays in pool, no loop!
+ agTab.status='loading';
+ agTab.url=agRemote;
+ await maintain();
+ assert.equal(tabs.length,1);
+ assert.equal(agTab.groupId,store.gid);
+ agTab.status='complete';
+ events.onUpdated(agTab.id,{url:agRemote,status:'complete'},agTab);
+ await wait();await queue;
+ await maintain();
+ assert.equal(tabs.length,1,'must not spawn duplicate tabs on redirect');
+ assert.equal(agTab.groupId,store.gid,'redirected inactive tab stays in pool group');
+ assert.equal(agTab.autoDiscardable,false);
+ assert.equal(redirects[agRoot],agRemote,'persists same-host redirect');
+
+ // 12b. Intercepting both original URL and redirected URL swaps in the preloaded /remote tab
+ const agNav1=await chrome.tabs.create({windowId:1,url:'chrome://newtab/',pendingUrl:agRoot,active:true});
+ events.onBeforeNavigate({tabId:agNav1.id,frameId:0,url:agRoot});
+ await queue;
+ assert.equal(get(agNav1.id),undefined);
+ assert.equal(agTab.groupId,-1);
+ assert.equal(agTab.active,true);
+ assert.equal(agTab.autoDiscardable,true);
+ const agRefill1=tabs.find(t=>t.id!==agTab.id&&t.groupId===store.gid);
+ assert(agRefill1,'replacement tab created in pool');
+ // Replacement redirects again via SPA after load while inactive -> stays in pool
+ agRefill1.url=agRemote;
+ agRefill1.status='complete';
+ await maintain();
+ assert.equal(tabs.filter(t=>t.groupId===store.gid).length,1);
+ assert.equal(agRefill1.groupId,store.gid);
+
+ // Visiting /remote directly also swaps in the preloaded tab
+ const agNav2=await chrome.tabs.create({windowId:1,url:agRemote,active:true});
+ events.onCommitted({tabId:agNav2.id,frameId:0,url:agRemote,transitionType:'typed',transitionQualifiers:['from_address_bar']});
+ await queue;
+ assert.equal(get(agNav2.id),undefined);
+ assert.equal(agRefill1.groupId,-1);
+ assert.equal(agRefill1.active,true);
+
+ // 12c. User activates redirected tab inside pool: stays while on /remote, ungroups when navigating away (even after switching away)
+ await reset([agRoot]);
+ const agTab2=tabs[0];
+ agTab2.url=agRemote;
+ await maintain();
+ assert.equal(agTab2.groupId,store.gid);
+ events.onActivated({tabId:agTab2.id});
+ await queue;
+ await maintain();
+ assert.equal(agTab2.groupId,store.gid,'activating without navigating away keeps tab in pool');
+ agTab2.url='https://antigravity.google.com/remote/session/123';
+ await maintain();
+ assert.equal(agTab2.groupId,-1,'navigating away after activation ungroups tab');
+ assert.equal(agTab2.autoDiscardable,true);
+ assert.equal(tabs.filter(t=>t.groupId===store.gid).length,1,'replacement tab preloaded');
+
+ // 12d. Browser restart recovery with persisted redirects adopts /remote tab without ungrouping or duplicating
+ await reset([agRoot]);
+ tabs[0].url=agRemote;
+ await maintain();
+ const preAgId=tabs[0].id, preAgGid=store.gid;
+ store={};
+ await maintain();
+ assert.equal(tabs.length,1);
+ assert.equal(tabs[0].id,preAgId);
+ assert.equal(tabs[0].groupId,preAgGid);
+ assert.equal(store.gid,preAgGid);
+
+ // 12e. Cross-host redirect (e.g. login wall) stays in pool without looping and does NOT pollute redirects
+ await reset([agRoot]);
+ const agLogin=tabs[0];
+ agLogin.url='https://accounts.google.com/v3/signin?continue=test';
+ await maintain();
+ await maintain();
+ assert.equal(tabs.length,1,'cross-host redirect must not loop');
+ assert.equal(agLogin.groupId,store.gid);
+ assert.equal(redirects[agRoot],undefined,'cross-host login URL is not persisted in redirects');
+
+ // 12f. Removing URL from list ungroups redirected tab and cleans up redirects; direct landing clears stale redirect
+ await reset([agRoot]);
+ tabs[0].url=agRemote;
+ await maintain();
+ assert.equal(redirects[agRoot],agRemote);
+ list=[];
+ await maintain();
+ assert.equal(tabs[0].groupId,-1);
+ assert.equal(redirects[agRoot],undefined);
+
+ await reset([agRoot]);
+ redirects[agRoot]=agRemote;
+ await maintain();
+ assert.equal(redirects[agRoot],undefined,'landing directly on configured URL clears stale redirect');
+
+ // 13. Custom groupName, groupColor, and theme handling
+ // 13a. Creating pool group with custom name & color
+ await reset([...defaults],'none','AI','purple');
+ const customG=groups.find(g=>g.id===store.gid);
+ assert.equal(customG.title,'AI');
+ assert.equal(customG.color,'purple');
+ assert.equal(customG.collapsed,true);
+
+ // 13b. Updating groupName & groupColor via storage.onChanged renames/recolors existing group in place without duplicates
+ groupName='Pool';
+ groupColor='green';
+ events.onChanged({groupName:{oldValue:'AI',newValue:'Pool'},groupColor:{oldValue:'purple',newValue:'green'}},'local');
+ await wait();await queue;
+ assert.equal(groups.length,1);
+ assert.equal(groups[0].id,customG.id);
+ assert.equal(groups[0].title,'Pool');
+ assert.equal(groups[0].color,'green');
+
+ // Clearing groupName back to blank dot updates in place
+ groupName='';
+ events.onChanged({groupName:{oldValue:'Pool',newValue:''}},'local');
+ await wait();await queue;
+ assert.equal(groups.length,1);
+ assert.equal(groups[0].id,customG.id);
+ assert.equal(groups[0].title,'');
+ assert.equal(groups[0].color,'green');
+
+ // 13c. Theme-only change does not disturb expanded pool group
+ groups[0].collapsed=false;
+ theme='dark';
+ events.onChanged({theme:{oldValue:'system',newValue:'dark'}},'local');
+ await wait();await queue;
+ assert.equal(groups[0].collapsed,false);
+
+ // 13d. Manually renaming a custom-named group in Chrome tab bar is still protected
+ groupName='AI';
+ groupColor='orange';
+ await maintain();
+ const aiGid=store.gid;
+ groups.find(g=>g.id===aiGid).title='work';
+ await maintain();
+ assert.equal(groups.filter(g=>g.title==='work').length,1);
+ assert.equal(groups.filter(g=>g.title==='AI'&&g.color==='orange').length,1);
+ assert.notEqual(store.gid,aiGid);
+
+ // 13e. Browser restart adopts custom-named + custom-colored pool group and protects user groups
+ await reset([...defaults],'none','AI','cyan');
+ const preCustomGid=store.gid;
+ const preCustomTabIds=tabs.map(t=>t.id);
+ const userSameNameTab=await chrome.tabs.create({windowId:1,url:'https://user.example/',active:false});
+ const userSameNameGid=await chrome.tabs.group({tabIds:[userSameNameTab.id],createProperties:{windowId:1}});
+ await chrome.tabGroups.update(userSameNameGid,{title:'AI',color:'cyan',collapsed:true});
+ store={};
+ await maintain();
+ assert.equal(store.gid,preCustomGid);
+ assert.deepEqual(tabs.filter(t=>t.groupId===preCustomGid).map(t=>t.id),preCustomTabIds);
+ assert.equal(userSameNameTab.groupId,userSameNameGid);
+
+ // 13f. Transient G.update failure with custom name & color recovers cleanly
+ tabs=[];groups=[];store={};redirects={};nextId=0;nextGid=0;emptiedWindow=false;failGroupUpdate=true;position='none';groupName='AI';groupColor='pink';
+ wins=[{id:1,type:'normal',incognito:false,focused:true}];
+ list=[defaults[0]];
+ await maintain().catch(()=>{});
+ assert.equal(groups.length,1);
+ assert.equal(store.gidReady,false);
+ await maintain();
+ assert.equal(groups.length,1);
+ assert.equal(groups[0].title,'AI');
+ assert.equal(groups[0].color,'pink');
+ assert.equal(groups[0].collapsed,true);
+ assert.equal(store.gidReady,true);
 
  console.log('PASS');
 })()`)
