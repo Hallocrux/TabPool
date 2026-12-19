@@ -1,16 +1,19 @@
 process.chdir(__dirname+'/extension');
 const assert=require('node:assert/strict'),fs=require('fs');
-let list=["https://chatgpt.com/","https://gemini.google.com/app"],position='none',groupName='',groupColor='blue',theme='system',redirects={},store={},tabs=[],groups=[],wins=[{id:1,type:'normal',incognito:false,focused:true}],events={},nextId=0,nextGid=0,emptiedWindow=false,failGroupUpdate=false,moveCalls=0;
-const api=o=>new Proxy(o,{get:(o,k)=>o[k]||{addListener:f=>events[k]=f}});
+let list=["https://chatgpt.com/","https://gemini.google.com/app"],position='none',groupName='',groupColor='blue',theme='system',redirects={},fastIntercept=false,directRedirect=true,followWindow=false,delayedRefill=false,poolSize=1,store={},tabs=[],groups=[],wins=[{id:1,type:'normal',incognito:false,focused:true}],events={},nextId=0,nextGid=0,emptiedWindow=false,failGroupUpdate=false,moveCalls=0;
+const apiCalls={localGet:0,sessionGet:0,sessionSet:0,tabsGet:0,tabsCreate:0,tabsQuery:0,groupsQuery:0,groupsMove:0};
+const resetCalls=()=>{for(const k of Object.keys(apiCalls))apiCalls[k]=0;};
+const api=(o,ns)=>new Proxy(o,{get:(o,k)=>o[k]||{addListener:f=>{if(ns)events[ns+'.'+k]=f;if(!events[k]||ns==='tabs')events[k]=f;}}});
 const get=id=>tabs.find(t=>t.id===id);
 const winTabs=wId=>tabs.filter(t=>t.windowId===wId).sort((a,b)=>a.index-b.index);
 const reIndex=wId=>{winTabs(wId).forEach((t,i)=>t.index=i);};
 const pruneGroups=()=>{groups=groups.filter(g=>tabs.some(t=>t.groupId===g.id));};
 global.chrome={
  tabs:api({
-  get:async id=>{const t=get(id);if(!t)throw Error('No tab '+id);return t},
-  query:async(q={})=>tabs.filter(t=>(q.groupId===undefined||t.groupId===q.groupId)&&(q.windowId===undefined||t.windowId===q.windowId)).sort((a,b)=>a.windowId-b.windowId||a.index-b.index),
+  get:async id=>{apiCalls.tabsGet++;const t=get(id);if(!t)throw Error('No tab '+id);return t},
+  query:async(q={})=>{apiCalls.tabsQuery++;return tabs.filter(t=>(q.groupId===undefined||t.groupId===q.groupId)&&(q.windowId===undefined||t.windowId===q.windowId)).sort((a,b)=>a.windowId-b.windowId||a.index-b.index)},
   create:async({windowId,url,pendingUrl,active=true,index,pinned=false,groupId=-1})=>{
+   apiCalls.tabsCreate++;
    const wId=windowId??(wins.find(w=>w.focused)||wins[0]).id;
    const w=wins.find(x=>x.id===wId);
    const listW=winTabs(wId);
@@ -103,13 +106,13 @@ global.chrome={
    if(patch.active)for(const x of tabs)if(x.windowId===t.windowId)x.active=false;
    return Object.assign(t,patch);
   }
- }),
+ },'tabs'),
  tabGroups:api({
   get:async gid=>{const g=groups.find(x=>x.id===gid);if(!g)throw Error('No group '+gid);return g;},
-  query:async(q={})=>groups.filter(g=>(q.title===undefined||g.title===q.title)&&(q.color===undefined||g.color===q.color)&&(q.windowId===undefined||g.windowId===q.windowId)),
+  query:async(q={})=>{apiCalls.groupsQuery++;return groups.filter(g=>(q.title===undefined||g.title===q.title)&&(q.color===undefined||g.color===q.color)&&(q.windowId===undefined||g.windowId===q.windowId))},
   update:async(gid,patch)=>{if(failGroupUpdate){failGroupUpdate=false;throw Error('Transient update failure');}const g=groups.find(x=>x.id===gid);if(!g)throw Error('No group '+gid);return Object.assign(g,patch);},
   move:async(gid,{windowId,index})=>{
-   moveCalls++;
+   moveCalls++;apiCalls.groupsMove++;
    const g=groups.find(x=>x.id===gid);
    if(!g)throw Error('No group '+gid);
    const oldWin=g.windowId,targetWin=windowId??oldWin;
@@ -118,24 +121,34 @@ global.chrome={
    const pinnedCount=others.filter(t=>t.pinned).length;
    if(index>=0 && index<pinnedCount)throw Error('Cannot move group before pinned tabs');
    if(oldWin!==targetWin){
-    winTabs(oldWin).filter(t=>t.groupId!==gid).forEach((x,i)=>x.index=i);
+    const targetHasActive=others.some(t=>t.active);
+    const oldRem=winTabs(oldWin).filter(t=>t.groupId!==gid);
+    oldRem.forEach((x,i)=>x.index=i);
     g.windowId=targetWin;
-    for(const t of gTabs)t.windowId=targetWin;
+    for(const t of gTabs){
+     t.windowId=targetWin;
+     if(targetHasActive)t.active=false;
+    }
+    if(oldRem.length===0){
+     const wIdx=wins.findIndex(w=>w.id===oldWin);
+     if(wIdx>=0)wins.splice(wIdx,1);
+    }
    }
    const to=index<0||index>others.length?others.length:index;
    others.splice(to,0,...gTabs);
    others.forEach((x,i)=>x.index=i);
    return g;
   }
- }),
+ },'tabGroups'),
  windows:api({
   getAll:async(q={})=>wins.filter(w=>!q.windowTypes||q.windowTypes.includes(w.type)),
   update:async(id,patch)=>{const w=wins.find(x=>x.id===id);if(!w)throw Error('No window '+id);if(patch.focused)for(const x of wins)x.focused=x.id===id;return Object.assign(w,patch);}
- }),
+ },'windows'),
  storage:api({
   local:{
    get:async(d={})=>{
-    const vals={list,position,groupName,groupColor,theme,redirects:structuredClone(redirects)};
+    apiCalls.localGet++;
+    const vals={list,position,groupName,groupColor,theme,redirects:structuredClone(redirects),fastIntercept,directRedirect,followWindow,delayedRefill,poolSize};
     if(typeof d==='string')return vals[d]!==undefined?{[d]:vals[d]}:{};
     if(Array.isArray(d))return Object.fromEntries(d.filter(k=>vals[k]!==undefined).map(k=>[k,vals[k]]));
     const out={};
@@ -149,13 +162,21 @@ global.chrome={
     if('groupColor' in p)groupColor=p.groupColor;
     if('theme' in p)theme=p.theme;
     if('redirects' in p)redirects=structuredClone(p.redirects);
+    if('fastIntercept' in p)fastIntercept=p.fastIntercept;
+    if('directRedirect' in p)directRedirect=p.directRedirect;
+    if('followWindow' in p)followWindow=p.followWindow;
+    if('delayedRefill' in p)delayedRefill=p.delayedRefill;
+    if('poolSize' in p)poolSize=p.poolSize;
    }
   },
-  session:{get:async()=>structuredClone(store),set:async p=>Object.assign(store,structuredClone(p))}
- }),
- runtime:api({}),alarms:api({}),commands:api({}),action:api({}),webNavigation:api({})
+  session:{
+   get:async()=>{apiCalls.sessionGet++;return structuredClone(store)},
+   set:async p=>{apiCalls.sessionSet++;Object.assign(store,structuredClone(p))}
+  }
+ },'storage'),
+ runtime:api({},'runtime'),alarms:api({},'alarms'),commands:api({},'commands'),action:api({},'action'),webNavigation:api({},'webNavigation')
 };
-const wait=()=>new Promise(r=>setTimeout(r,180));
+const wait=(ms=180)=>new Promise(r=>setTimeout(r,ms));
 eval(fs.readFileSync('common.js','utf8')+fs.readFileSync('worker.js','utf8').split(';').slice(1).join(';')+`
 ;(async()=>{
  await maintain();assert.equal(tabs.length,2);
@@ -206,7 +227,7 @@ eval(fs.readFileSync('common.js','utf8')+fs.readFileSync('worker.js','utf8').spl
  assert.equal(matchNav('https://antigravity.google.com/remote',['https://antigravity.google.com/'],{'https://antigravity.google.com/':'https://antigravity.google.com/remote'}),'https://antigravity.google.com/');
  assert.equal(matchNav('https://antigravity.google.com/remote/',['https://antigravity.google.com/'],{'https://antigravity.google.com/':'https://antigravity.google.com/remote'}),'https://antigravity.google.com/');
 
- const reset=async(urls,pos='none',gName='',gColor='blue')=>{
+ const reset=async(urls,pos='none',gName='',gColor='blue',opts={})=>{
   tabs=[];groups=[];store={};redirects={};nextId=0;nextGid=0;emptiedWindow=false;failGroupUpdate=false;moveCalls=0;
   wins=[{id:1,type:'normal',incognito:false,focused:true}];
   list=urls;
@@ -214,7 +235,15 @@ eval(fs.readFileSync('common.js','utf8')+fs.readFileSync('worker.js','utf8').spl
   groupName=gName;
   groupColor=gColor;
   theme='system';
+  fastIntercept=opts.fastIntercept??false;
+  directRedirect=opts.directRedirect??true;
+  followWindow=opts.followWindow??false;
+  delayedRefill=opts.delayedRefill??false;
+  poolSize=opts.poolSize??1;
+  evacuatedFrom.clear();
+  lastFocusedWinId=null;
   await maintain();
+  resetCalls();
  };
 
  // 2. Blank new tab onBeforeNavigate (foreground)
@@ -803,6 +832,282 @@ eval(fs.readFileSync('common.js','utf8')+fs.readFileSync('worker.js','utf8').spl
  assert.equal(groups[0].color,'pink');
  assert.equal(groups[0].collapsed,true);
  assert.equal(store.gidReady,true);
+
+ // 14. New normalizers & precompiled compileMatcher parity
+ assert.equal(normalizeBool(true,false),true);
+ assert.equal(normalizeBool(false,true),false);
+ assert.equal(normalizeBool('yes',false),false);
+ assert.equal(normalizeBool(undefined,true),true);
+ assert.equal(normalizePoolSize(1),1);
+ assert.equal(normalizePoolSize('2'),2);
+ assert.equal(normalizePoolSize(3),3);
+ assert.equal(normalizePoolSize(4),1);
+ assert.equal(normalizePoolSize(0),1);
+ const cm=compileMatcher([...defaults,'https://example.org/foo/',agRoot],{[agRoot]:agRemote});
+ assert.equal(cm.matchUrl(defaults[0]),defaults[0]);
+ assert.equal(cm.matchUrl('https://gemini.google.com/u/1/app'),defaults[1]);
+ assert.equal(cm.matchUrl(agRemote),agRoot);
+ assert.equal(cm.matchNav('http://chatgpt.com/'),defaults[0]);
+ assert.equal(cm.matchNav('https://example.org/foo'),'https://example.org/foo/');
+ assert.equal(cm.matchNav('http://example.org/foo'),'https://example.org/foo/');
+ assert.equal(cm.matchNav('http://gemini.google.com/'),defaults[1]);
+ assert.equal(cm.matchNav('https://gemini.google.com/u/3/app/'),defaults[1]);
+ assert.equal(cm.matchNav(agRemote+'/'),agRoot);
+ assert.equal(cm.matchNav('http://antigravity.google.com/remote/'),agRoot);
+ assert.equal(cm.matchNav('https://chatgpt.com/c/123'),undefined);
+ assert.equal(cm.matchNav('chrome://newtab/'),undefined);
+
+ // 15. Steady-state IPC efficiency & zero-IPC hot-cache fast paths
+ await reset([...defaults,'https://example.org/']);
+ resetCalls();
+ await maintain();
+ assert.equal(apiCalls.tabsGet,0,'steady-state maintain reuses queried members without N+1 tabs.get');
+ assert.equal(apiCalls.sessionSet,0,'steady-state maintain skips redundant session.set when unchanged');
+ assert.equal(apiCalls.groupsQuery,1,'steady-state maintain queries groups once');
+ assert.equal(apiCalls.tabsQuery,1,'steady-state maintain queries pool members once');
+
+ // Non-matching navigation exits synchronously with 0 IPC calls
+ const otherTab=await chrome.tabs.create({windowId:1,url:'https://unrelated.example/',active:false});
+ const otherWorkGid=await chrome.tabs.group({tabIds:[otherTab.id],createProperties:{windowId:1}});
+ await chrome.tabGroups.update(otherWorkGid,{title:'work',color:'red'});
+ resetCalls();
+ events.onBeforeNavigate({tabId:otherTab.id,frameId:0,url:'https://unrelated.example/page'});
+ events.onCommitted({tabId:otherTab.id,frameId:0,url:'https://unrelated.example/page',transitionType:'typed',transitionQualifiers:['from_address_bar']});
+ events.onActivated({tabId:otherTab.id,windowId:1});
+ events.onUpdated(otherTab.id,{status:'complete',url:'https://unrelated.example/page'},otherTab);
+ await wait();await queue;
+ assert.equal(apiCalls.localGet,0,'non-matching nav & other-group updates do not hit local storage');
+ assert.equal(apiCalls.sessionGet,0,'non-pool tab activation skips session storage');
+ assert.equal(apiCalls.tabsGet,0,'non-matching nav does not query tabs');
+
+ // 16. Early tabs.onCreated interception (bookmark middle-click / Surfingkeys) & own-tab safety
+ await reset([...defaults]);
+ const preCreatedGpt=tabs.find(t=>t.url===defaults[0]&&t.groupId===store.gid);
+ const newPendingTab=await chrome.tabs.create({windowId:1,url:'',pendingUrl:defaults[0],active:true});
+ events['tabs.onCreated'](newPendingTab);
+ await queue;
+ assert.equal(get(newPendingTab.id),undefined,'tabs.onCreated swaps blank pending tab early');
+ assert.equal(preCreatedGpt.groupId,-1);
+ assert.equal(preCreatedGpt.active,true);
+ // Own pool tab firing tabs.onCreated must NOT be intercepted
+ const poolRefillGpt=tabs.find(t=>t.id!==preCreatedGpt.id&&t.url===defaults[0]&&t.groupId===store.gid);
+ assert(poolRefillGpt);
+ events['tabs.onCreated'](poolRefillGpt);
+ await queue;
+ assert(get(poolRefillGpt.id),'own pool tab stays intact');
+ assert.equal(poolRefillGpt.groupId,store.gid);
+
+ // 17. Fast shortcut (commands.onCommand) activates ready tab immediately without creating missing earlier URLs
+ await reset([...defaults]);
+ const scGpt=tabs.find(t=>t.url===defaults[0]&&t.groupId===store.gid);
+ const scGem=tabs.find(t=>t.url===defaults[1]&&t.groupId===store.gid);
+ await chrome.tabs.remove(scGpt.id);
+ resetCalls();
+ events['commands.onCommand']('gem');
+ await queue;
+ assert.equal(scGem.active,true,'shortcut activates Gemini immediately');
+ assert.equal(apiCalls.tabsCreate,0,'shortcut does not block on creating missing earlier ChatGPT tab');
+
+ // 18. Empty-window auto-evacuation (preserves live pool tabs across windows without reload)
+ // 18a. Closing last user tab in Window 1 evacuates live group to Window 2 (respects left position + resets involuntary activation)
+ await reset([...defaults],'left');
+ wins.push({id:2,type:'normal',incognito:false,focused:false});
+ const w2Pin=await chrome.tabs.create({windowId:2,url:'https://w2pin.example/',active:false,pinned:true});
+ const w2User=await chrome.tabs.create({windowId:2,url:'https://w2user.example/',active:true});
+ const w1User=await chrome.tabs.create({windowId:1,url:'https://w1user.example/',active:true});
+ const poolIdsBefore=tabs.filter(t=>t.groupId===store.gid).map(t=>t.id);
+ const poolGidEvac=store.gid;
+ // Simulate Ctrl+W on w1User: Chrome removes w1User, auto-activates a pool tab and expands group
+ resetCalls();
+ await chrome.tabs.remove(w1User.id);
+ const autoActTab=tabs.find(t=>t.windowId===1&&t.active);
+ assert(autoActTab&&autoActTab.groupId===poolGidEvac);
+ groups.find(g=>g.id===poolGidEvac).collapsed=false;
+ events.onActivated({tabId:autoActTab.id,windowId:1});
+ events['tabs.onRemoved'](w1User.id,{windowId:1,isWindowClosing:false});
+ await queue;
+ // Late stale onActivated from already-evacuated Window 1 must be ignored
+ events.onActivated({tabId:autoActTab.id,windowId:1});
+ await queue;
+ assert.equal(apiCalls.tabsCreate,0,'evacuation moves live tabs without recreating them');
+ assert.equal(wins.some(w=>w.id===1),false,'emptied Window 1 closes cleanly');
+ const movedGroup=groups.find(g=>g.id===poolGidEvac);
+ assert(movedGroup&&movedGroup.windowId===2,'pool group moved live to Window 2');
+ assert.equal(movedGroup.collapsed,true,'evacuated group is re-collapsed');
+ assert.equal(store.gidWindowId,2);
+ assert.deepEqual(tabs.filter(t=>t.groupId===poolGidEvac).map(t=>t.id),poolIdsBefore,'exact same live tab IDs preserved');
+ assert.deepEqual(winTabs(2).filter(t=>t.groupId===poolGidEvac).map(t=>t.index),[1,2],'evacuated group respects left position after pinned tab');
+ assert.equal(w2User.active,true,'Window 2 active tab remains active');
+ assert.equal(store.slots[autoActTab.id].active,false,'involuntary auto-activation is reset');
+
+ // 18b. Does NOT evacuate when Window 1 still has another non-pool tab
+ await reset([...defaults]);
+ wins.push({id:2,type:'normal',incognito:false,focused:false});
+ await chrome.tabs.create({windowId:2,url:'https://w2.example/',active:true});
+ const w1Stay=await chrome.tabs.create({windowId:1,url:'https://w1stay.example/',active:false});
+ const w1Close=await chrome.tabs.create({windowId:1,url:'https://w1close.example/',active:true});
+ await chrome.tabs.remove(w1Close.id);
+ events['tabs.onRemoved'](w1Close.id,{windowId:1,isWindowClosing:false});
+ await queue;
+ assert.equal(groups.find(g=>g.id===store.gid).windowId,1,'stays in Window 1 while another user tab remains');
+ assert(get(w1Stay.id));
+
+ // 18c. Does NOT evacuate when only other windows are incognito/popup
+ await reset([...defaults]);
+ wins.push({id:2,type:'normal',incognito:true,focused:false});
+ wins.push({id:3,type:'popup',incognito:false,focused:false});
+ const w1Only=await chrome.tabs.create({windowId:1,url:'https://w1only.example/',active:true});
+ await chrome.tabs.remove(w1Only.id);
+ events['tabs.onRemoved'](w1Only.id,{windowId:1,isWindowClosing:false});
+ await queue;
+ assert.equal(groups.find(g=>g.id===store.gid).windowId,1,'does not evacuate to incognito or popup windows');
+
+ // 18d. Dragging last non-pool tab out of Window 1 (tabs.onDetached) evacuates live group to Window 2
+ await reset([...defaults]);
+ wins.push({id:2,type:'normal',incognito:false,focused:false});
+ await chrome.tabs.create({windowId:2,url:'https://w2d.example/',active:true});
+ const w1Drag=await chrome.tabs.create({windowId:1,url:'https://w1drag.example/',active:true});
+ const detachPoolIds=tabs.filter(t=>t.groupId===store.gid).map(t=>t.id);
+ resetCalls();
+ await chrome.tabs.move(w1Drag.id,{windowId:2,index:-1});
+ events['tabs.onDetached'](w1Drag.id,{oldWindowId:1,oldPosition:2});
+ await wait(260);await queue;
+ assert.equal(apiCalls.tabsCreate,0,'detach evacuation preserves live tabs');
+ assert.equal(groups.find(g=>g.id===store.gid).windowId,2);
+ assert.deepEqual(tabs.filter(t=>t.groupId===store.gid).map(t=>t.id),detachPoolIds);
+
+ // 19. followWindow option (pool group follows focused normal window)
+ await reset([...defaults],'left','Pool','cyan',{followWindow:false});
+ wins.push({id:2,type:'normal',incognito:false,focused:false});
+ wins.push({id:3,type:'normal',incognito:true,focused:false});
+ await chrome.tabs.create({windowId:1,url:'https://w1f.example/',active:true});
+ const fPin=await chrome.tabs.create({windowId:2,url:'https://w2fp.example/',active:false,pinned:true});
+ await chrome.tabs.create({windowId:2,url:'https://w2f.example/',active:true});
+ // Off by default: focusing Window 2 does NOT move group
+ events['windows.onFocusChanged'](2);
+ await wait(220);await queue;
+ assert.equal(groups.find(g=>g.id===store.gid).windowId,1,'followWindow=false does not move group');
+
+ // Enable followWindow via storage.onChanged: focusing Window 2 moves collapsed group live after pinned tab
+ followWindow=true;
+ events.onChanged({followWindow:{oldValue:false,newValue:true}},'local');
+ const followIds=tabs.filter(t=>t.groupId===store.gid).map(t=>t.id);
+ resetCalls();
+ events['windows.onFocusChanged'](2);
+ await wait(220);await queue;
+ assert.equal(apiCalls.tabsCreate,0);
+ assert.equal(groups.find(g=>g.id===store.gid).windowId,2,'followWindow=true moves collapsed group to focused Window 2');
+ assert.deepEqual(tabs.filter(t=>t.groupId===store.gid).map(t=>t.id),followIds);
+ assert.deepEqual(winTabs(2).filter(t=>t.groupId===store.gid).map(t=>t.index),[1,2],'followWindow respects left position');
+ assert.equal(fPin.index,0);
+
+ // Focusing incognito window does NOT move group
+ events['windows.onFocusChanged'](3);
+ await wait(220);await queue;
+ assert.equal(groups.find(g=>g.id===store.gid).windowId,2);
+
+ // Manually expanded group is NOT yanked when switching windows
+ groups.find(g=>g.id===store.gid).collapsed=false;
+ events['windows.onFocusChanged'](1);
+ await wait(220);await queue;
+ assert.equal(groups.find(g=>g.id===store.gid).windowId,2,'expanded pool group is not moved by followWindow');
+
+ // 20. fastIntercept option (non-blank tab intercepted at onBeforeNavigate, while F5 reload is still protected)
+ await reset([...defaults],'none','','blue',{fastIntercept:false});
+ const nb1=await chrome.tabs.create({windowId:1,url:'https://existing.example/',pendingUrl:defaults[0],active:true});
+ events.onBeforeNavigate({tabId:nb1.id,frameId:0,url:defaults[0]});
+ await queue;
+ assert(get(nb1.id),'fastIntercept=false skips non-blank tab at onBeforeNavigate');
+
+ fastIntercept=true;
+ events.onChanged({fastIntercept:{oldValue:false,newValue:true}},'local');
+ const fastGpt=tabs.find(t=>t.url===defaults[0]&&t.groupId===store.gid);
+ events.onBeforeNavigate({tabId:nb1.id,frameId:0,url:defaults[0]});
+ await queue;
+ assert.equal(get(nb1.id),undefined,'fastIntercept=true swaps non-blank tab at onBeforeNavigate');
+ assert.equal(fastGpt.groupId,-1);
+ assert.equal(fastGpt.active,true);
+
+ // F5 reload guard still holds even with fastIntercept=true (src.url already matches target)
+ const reloadGpt=tabs.find(t=>t.url===defaults[0]&&t.groupId===store.gid);
+ events.onBeforeNavigate({tabId:fastGpt.id,frameId:0,url:defaults[0]});
+ await queue;
+ assert(get(fastGpt.id),'fastIntercept=true still never intercepts reload on same target URL');
+ assert.equal(reloadGpt.groupId,store.gid);
+
+ // 21. directRedirect option (preloads learned same-host redirect URL directly when enabled)
+ await reset([agRoot],'none','','blue',{directRedirect:true});
+ tabs[0].url=agRemote;
+ await maintain();
+ assert.equal(redirects[agRoot],agRemote);
+ const drNav1=await chrome.tabs.create({windowId:1,url:'chrome://newtab/',pendingUrl:agRoot,active:true});
+ events.onBeforeNavigate({tabId:drNav1.id,frameId:0,url:agRoot});
+ await queue;
+ const drRefill=tabs.find(t=>t.groupId===store.gid);
+ assert.equal(drRefill.url,agRemote,'directRedirect=true creates replacement directly at learned redirect URL');
+ assert.equal(store.slots[drRefill.id].url,agRoot,'slot keeps canonical configured URL');
+
+ // With directRedirect=false, replacement loads original configured URL
+ directRedirect=false;
+ events.onChanged({directRedirect:{oldValue:true,newValue:false}},'local');
+ const drNav2=await chrome.tabs.create({windowId:1,url:'chrome://newtab/',pendingUrl:agRoot,active:true});
+ events.onBeforeNavigate({tabId:drNav2.id,frameId:0,url:agRoot});
+ await queue;
+ const origRefill=tabs.find(t=>t.groupId===store.gid);
+ assert.equal(origRefill.url,agRoot,'directRedirect=false creates replacement at original configured URL');
+
+ // 22. delayedRefill option (defers background refill after swap to avoid foreground contention)
+ await reset([...defaults],'none','','blue',{delayedRefill:true});
+ groups.find(g=>g.id===store.gid).collapsed=false;
+ const delGpt=tabs.find(t=>t.url===defaults[0]&&t.groupId===store.gid);
+ const delNav=await chrome.tabs.create({windowId:1,url:'chrome://newtab/',pendingUrl:defaults[0],active:true});
+ events.onBeforeNavigate({tabId:delNav.id,frameId:0,url:defaults[0]});
+ await queue;
+ assert.equal(get(delNav.id),undefined);
+ assert.equal(delGpt.active,true);
+ assert.equal(delGpt.autoDiscardable,true,'autoDiscardable restored immediately even with delayedRefill');
+ assert.equal(groups.find(g=>g.id===store.gid).collapsed,true,'group collapsed immediately');
+ assert.equal(tabs.filter(t=>t.groupId===store.gid&&t.url===defaults[0]).length,0,'replacement deferred before delay');
+ await wait(900);await queue;
+ assert.equal(tabs.filter(t=>t.groupId===store.gid&&t.url===defaults[0]).length,1,'replacement created after delay');
+
+ // 23. poolSize option (multiple preloaded tabs per URL, smart ready selection, consecutive swaps & trimming)
+ await reset([...defaults],'none','','blue',{poolSize:2});
+ assert.equal(tabs.filter(t=>t.groupId===store.gid).length,4,'poolSize=2 creates 2 tabs per URL');
+ const gptPair=tabs.filter(t=>t.groupId===store.gid&&t.url===defaults[0]);
+ assert.equal(gptPair.length,2);
+ gptPair[0].status='loading';
+ gptPair[1].status='complete';
+ // Smart selection picks the 'complete' tab over the 'loading' one
+ const psNav1=await chrome.tabs.create({windowId:1,url:'chrome://newtab/',pendingUrl:defaults[0],active:true});
+ events.onBeforeNavigate({tabId:psNav1.id,frameId:0,url:defaults[0]});
+ await queue;
+ assert.equal(gptPair[1].groupId,-1,'picks complete ready tab first');
+ assert.equal(gptPair[1].active,true);
+ assert.equal(tabs.filter(t=>t.groupId===store.gid&&t.url===defaults[0]).length,2,'refills back to poolSize=2');
+
+ // Lowering poolSize to 1 trims excess tabs cleanly and restores autoDiscardable
+ poolSize=1;
+ events.onChanged({poolSize:{oldValue:2,newValue:1}},'local');
+ await wait(200);await queue;
+ assert.equal(tabs.filter(t=>t.groupId===store.gid&&t.url===defaults[0]).length,1,'trimmed to 1 per URL');
+ assert.equal(tabs.filter(t=>t.groupId===store.gid&&t.url===defaults[1]).length,1);
+ assert(tabs.filter(t=>t.groupId===-1).every(t=>t.autoDiscardable),'trimmed tabs restore autoDiscardable');
+
+ // 24. Direct window close (windows.onRemoved) recovers pool cleanly in remaining window
+ await reset([...defaults]);
+ wins.push({id:2,type:'normal',incognito:false,focused:false});
+ await chrome.tabs.create({windowId:2,url:'https://w2survive.example/',active:true});
+ // Simulate native window 1 destruction
+ tabs=tabs.filter(t=>t.windowId!==1);
+ groups=groups.filter(g=>g.windowId!==1);
+ wins=wins.filter(w=>w.id!==1);
+ wins[0].focused=true;
+ events['windows.onRemoved'](1);
+ await wait(120);await queue;
+ assert.equal(groups.length,1);
+ assert.equal(groups[0].windowId,2,'rebuilds pool group in surviving Window 2');
+ assert.equal(tabs.filter(t=>t.groupId===groups[0].id).length,2);
 
  console.log('PASS');
 })()`)

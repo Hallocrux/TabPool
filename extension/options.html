@@ -26,15 +26,17 @@
   --pill-text:#111827;--pill-yellow-text:#111827;
  }
 }
-body{margin:6vh auto;width:min(680px,92%);font:16px/1.6 system-ui,sans-serif;background:var(--bg);color:var(--text)}
+body{margin:5vh auto;width:min(680px,92%);font:16px/1.6 system-ui,sans-serif;background:var(--bg);color:var(--text)}
 h1{margin:0 0 8px;font-size:1.5rem}
+h2{margin:0 0 2px;font-size:.95rem;color:var(--muted);font-weight:600}
 p{color:var(--muted);margin:10px 0}
 textarea,input[type="text"],select{box-sizing:border-box;border:1px solid var(--border);border-radius:8px;font:inherit;color:var(--text);background:var(--surface)}
 textarea{width:100%;padding:14px;font:15px/1.7 monospace;resize:vertical}
 input[type="text"],select{padding:7px 10px}
-textarea:focus,input[type="text"]:focus,select:focus,button:focus-visible{outline:2px solid var(--ring);outline-offset:2px}
+input[type="checkbox"]{width:16px;height:16px;margin:3px 0 0;accent-color:var(--accent);flex:none;cursor:pointer}
+textarea:focus,input:focus-visible,select:focus,button:focus-visible{outline:2px solid var(--ring);outline-offset:2px}
 .panel{margin:14px 0 4px;padding:14px 16px;background:var(--surface);border:1px solid var(--border);border-radius:10px;display:grid;gap:12px}
-.row{display:grid;grid-template-columns:96px 1fr;align-items:center;gap:10px}
+.row{display:grid;grid-template-columns:108px 1fr;align-items:center;gap:10px}
 .field{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
 .field input[type="text"]{flex:1;min-width:180px}
 .preview{display:inline-flex;align-items:center;justify-content:center;min-width:16px;height:22px;padding:0 8px;border-radius:6px;font-size:12px;font-weight:600;line-height:1;background:var(--c-blue);color:var(--pill-text);user-select:none}
@@ -42,6 +44,10 @@ textarea:focus,input[type="text"]:focus,select:focus,button:focus-visible{outlin
 .swatches{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
 .swatch{width:24px;height:24px;padding:0;margin:0;border-radius:50%;border:2px solid transparent;background:var(--sw);cursor:pointer;box-shadow:inset 0 0 0 1px rgba(0,0,0,.12)}
 .swatch[aria-pressed="true"]{box-shadow:0 0 0 2px var(--surface),0 0 0 4px var(--ring)}
+.checks{display:grid;gap:10px}
+.check{display:flex;align-items:flex-start;gap:10px;cursor:pointer}
+.check strong{display:block;font-weight:500;line-height:1.4}
+.check span{display:block;font-size:13px;color:var(--muted);line-height:1.45;margin-top:2px}
 .actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:14px}
 .actions button{padding:9px 18px;border:0;border-radius:8px;font:inherit;cursor:pointer}
 #save{background:var(--accent);color:var(--accent-text)}
@@ -52,15 +58,26 @@ output{color:var(--muted);font-size:14px}
 @media (max-width:520px){.row{grid-template-columns:1fr;gap:6px}}
 </style>
 <h1>TabPool · 常驻网址</h1>
-<p>首次使用请填入网址，保存后开始预加载。每行一个完整网址，包含路径、查询参数和锚点。后台自动重定向的页面（如首页跳转到子路径）会自动识别并保留在组内，不会反复重建。留空保存可暂停补页；移除网址会把对应标签移出组，保留页面。从地址栏、新标签页或书签打开列表中的网址时，也会将预加载标签原位替换并移出组，同时在后台补齐下一页。</p>
-<textarea rows="10" spellcheck="false" aria-label="常驻网址"></textarea>
+<p>首次使用请填入网址，保存后开始预加载。每行一个完整网址，包含路径、查询参数和锚点。后台自动重定向的页面会自动识别并保留在组内，不会反复重建。留空保存可暂停补页；移除网址会把对应标签移出组，保留页面。关闭或拖走预加载组所在窗口的最后一个普通标签页时，若还有其他普通窗口，分组会自动无刷新迁移过去。</p>
+<textarea rows="9" spellcheck="false" aria-label="常驻网址"></textarea>
 <div class="panel">
+ <h2>外观与位置</h2>
  <div class="row"><label for="groupName">标签组名称</label><div class="field"><input id="groupName" type="text" placeholder="留空仅显示彩色圆点" aria-label="标签组名称"><span id="groupPreview" class="preview dot" aria-hidden="true"></span></div></div>
  <div class="row"><span id="colorLabel">标签组颜色</span><div id="groupColors" class="swatches" role="group" aria-labelledby="colorLabel"></div></div>
  <div class="row"><label for="position">标签组位置</label><select id="position" aria-label="标签组固定位置"><option value="none">不固定</option><option value="left">固定在最左侧（固定标签页之后）</option><option value="right">固定在最右侧</option></select></div>
  <div class="row"><label for="theme">页面主题</label><select id="theme" aria-label="选项页主题"><option value="system">跟随系统</option><option value="light">浅色</option><option value="dark">深色</option></select></div>
 </div>
+<div class="panel">
+ <h2>性能与多窗口</h2>
+ <div class="row"><label for="poolSize">每址预加载</label><select id="poolSize" aria-label="每个网址预加载页数"><option value="1">1 页（默认）</option><option value="2">2 页（连续秒开，内存翻倍）</option><option value="3">3 页（高频多开，占用更高内存）</option></select></div>
+ <div class="checks">
+  <label class="check"><input id="directRedirect" type="checkbox"><div><strong>补页直达已知重定向落地页</strong><span>后台补页时直接加载已学习到的同站点落地地址，跳过跳转等待。</span></div></label>
+  <label class="check"><input id="fastIntercept" type="checkbox"><div><strong>已有标签页极速截获</strong><span>非空白标签页也在收到服务器响应前立即秒切（省 200ms–1.5s，不拦截 F5 刷新；但后退或跨站表单到列表页也会被替换并丢失该页后退历史）。</span></div></label>
+  <label class="check"><input id="delayedRefill" type="checkbox"><div><strong>切页后错峰延迟补页（0.8 秒）</strong><span>切出页面后延后 0.8 秒再创建新后台页，避免与刚切出的重型网页抢占 CPU 与带宽。</span></div></label>
+  <label class="check"><input id="followWindow" type="checkbox"><div><strong>池组跟随当前焦点窗口</strong><span>切换普通窗口时，将折叠且未激活的预加载组无刷新迁入当前窗口，减少跨窗移动并避免关闭后台窗口时误杀预加载页。</span></div></label>
+ </div>
+</div>
 <div class="actions"><button id="save" type="button">保存并应用</button><button id="reset" type="button">填入 ChatGPT 和 Gemini</button><output></output></div>
-<p>预加载标签保存在折叠标签组中（点击圆点或标签组名称可展开）。每个地址每分钟最多新建 5 次，避免异常循环开页。配置仅保存在本机。</p>
+<p>预加载标签保存在折叠标签组中（点击圆点或标签组名称可展开）。每个地址每分钟最多新建 5 次（多页预加载按份数等比放宽），避免异常循环开页。配置仅保存在本机。</p>
 <script src="common.js"></script><script src="options.js"></script>
 </html>
